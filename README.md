@@ -1,434 +1,175 @@
 # FreeDeepseekAPI
 
 <p align="center">
-  <strong>Локальный OpenAI-compatible API proxy для DeepSeek Web Chat</strong>
+  <strong>Run DeepSeek Web Chat as a free, local, OpenAI-compatible API — with Anthropic & Responses shims for Claude Code and modern agent clients.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/ForgetMeAI/FreeDeepseekAPI/blob/main/LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green.svg" /></a>
-  <img alt="Node.js 18 plus" src="https://img.shields.io/badge/node-18%2B-339933.svg" />
-  <img alt="No npm dependencies" src="https://img.shields.io/badge/dependencies-0-blue.svg" />
+  <a href="https://github.com/qaderizadeh/FreeDeepseekAPI/blob/main/LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green.svg" /></a>
+  <img alt="Node.js 18+" src="https://img.shields.io/badge/node-18%2B-339933.svg" />
+  <img alt="Zero npm dependencies" src="https://img.shields.io/badge/dependencies-0-blue.svg" />
   <img alt="OpenAI compatible" src="https://img.shields.io/badge/OpenAI-compatible-111111.svg" />
+  <img alt="Anthropic compatible" src="https://img.shields.io/badge/Anthropic-compatible-D97757.svg" />
+  <img alt="Docker / Podman" src="https://img.shields.io/badge/containers-Podman%20%2F%20Docker-2496ED.svg" />
 </p>
 
 <p align="center">
-  <a href="#-быстрый-старт">Быстрый старт</a> •
-  <a href="#-возможности">Возможности</a> •
-  <a href="#-примеры-запросов">Примеры</a> •
-  <a href="#-модели">Модели</a> •
+  <a href="#-features">Features</a> •
+  <a href="#-quick-start">Quick Start</a> •
+  <a href="#-claude-code">Claude Code</a> •
+  <a href="#-models">Models</a> •
   <a href="#-endpoints">Endpoints</a> •
-  <a href="#-open-webui">Open WebUI</a>
+  <a href="#-docs">Docs</a>
 </p>
 
-FreeDeepseekAPI поднимает локальный API-сервер для **DeepSeek Web Chat** (`chat.deepseek.com`) и позволяет подключать DeepSeek Web к Open WebUI, LiteLLM, Hermes, Claude Code, OpenAI SDK-style клиентам и другим OpenAI-compatible инструментам.
+---
 
-Проект работает через ваш обычный залогиненный аккаунт DeepSeek в отдельном Chrome-профиле. Локальный сервер принимает API-запросы, а дальше сам ходит в DeepSeek Web через сохранённую browser-сессию.
+FreeDeepseekAPI turns your free **DeepSeek Web Chat** account (`chat.deepseek.com`) into a local API server. It speaks the OpenAI Chat Completions protocol natively and ships shims for the **Anthropic Messages API** (Claude Code) and the **OpenAI Responses API** (Codex-style clients), so you can plug DeepSeek's free web model into Open WebUI, LiteLLM, Hermes, Claude Code, and any OpenAI-compatible tooling.
 
-> ⚠️ Это экспериментальный web-chat proxy. DeepSeek может менять внутренний Web API без предупреждения. Для production-кейсов надёжнее официальный платный API DeepSeek.
+The proxy authenticates with your regular logged-in DeepSeek account in a dedicated Chrome profile, then drives the internal DeepSeek Web API — proof-of-work challenges, chat sessions, streaming — all behind a clean HTTP interface.
 
-ForgetMeAI: https://t.me/forgetmeai
+> ⚠️ This is an experimental web-chat proxy. DeepSeek can change its internal Web API at any time. For production workloads, the official paid DeepSeek API remains the reliable option.
 
 ---
 
-## Навигация
+## ✨ Features
 
-- [Что это даёт](#-что-это-даёт)
-- [Возможности](#-возможности)
-- [Быстрый старт](#-быстрый-старт)
-- [Windows запуск](#-windows-запуск)
-- [Linux / Chromium запуск](#-linux--chromium-запуск)
-- [VPS / headless запуск](#-vps--headless-запуск)
-- [Rootless Podman](#-rootless-podman)
-- [Diagnostics / doctor](#-diagnostics--doctor)
-- [Session reuse и сброс чатов](#-session-reuse-и-сброс-чатов)
-- [Multi-account pool](#-multi-account-pool)
-- [Идеи для консольной авторизации](#-идеи-для-консольной-авторизации)
-- [Проверка работы](#-проверка-работы)
-- [Примеры запросов](#-примеры-запросов)
-  - [Chat Completions](#chat-completions)
-  - [Reasoning](#reasoning)
-  - [Web search](#web-search)
-  - [Streaming](#streaming)
-  - [Anthropic Messages API](#anthropic-messages-api)
-  - [OpenAI Responses API](#openai-responses-api)
-  - [Tool calling](#tool-calling)
-- [Модели](#-модели)
-- [Endpoints](#-endpoints)
-- [Open WebUI](#-open-webui)
-- [Обновить логин](#-обновить-логин)
-- [Статус проекта](#-статус-проекта)
+- **OpenAI-compatible API** — `POST /v1/chat/completions`
+- **Anthropic Messages shim** — `POST /v1/messages` (Claude Code, Anthropic SDK)
+- **OpenAI Responses shim** — `POST /v1/responses` (new OpenAI/Codex-style clients)
+- **Streaming** — SSE chunks and plain non-stream JSON responses
+- **Reasoning output** — separate `reasoning_content` for thinking models
+- **Tool calling** — parses OpenAI, Anthropic, and Responses function tools, with prompt-emulated tool calling for DeepSeek Web
+- **Agent reliability** — tail tool reminder, narration/refusal re-prompt fallback, tool-failure recovery, and repeated-call loop breaker keep agentic sessions on track
+- **Model capabilities** — `GET /v1/model-capabilities` maps aliases → real web modes
+- **Agent sessions** — one isolated DeepSeek session per `user` / agent id, with auto-reset and history recovery
+- **Multi-account pool** — sticky accounts per session, cooldowns, graceful failover
+- **Zero dependencies** — Node.js 18+, no npm packages
+- **Container-ready** — hardened rootless Podman / Docker image
 
 ---
 
-## ✨ Что это даёт
-
-- Использовать DeepSeek Web как локальный API endpoint.
-- Подключать DeepSeek к Open WebUI и другим OpenAI-compatible клиентам.
-- Получать обычные JSON-ответы или streaming SSE.
-- Использовать reasoning-модели с отдельным `reasoning_content`.
-- Работать с Anthropic Messages API shim для Claude Code / Anthropic SDK.
-- Использовать OpenAI Responses API shim для новых OpenAI/Codex-style клиентов.
-- Держать отдельные web-сессии для разных агентов/users.
-
-## 🚀 Возможности
-
-- **OpenAI-compatible API:** `POST /v1/chat/completions`
-- **Anthropic-compatible shim:** `POST /v1/messages`
-- **OpenAI Responses shim:** `POST /v1/responses`
-- **Streaming:** SSE chunks и обычные non-stream JSON-ответы
-- **Reasoning output:** отдельный `reasoning_content` для thinking-моделей
-- **Tool calling:** парсинг OpenAI tools, Anthropic tools и Responses function tools
-- **Model capabilities:** `GET /v1/model-capabilities` с alias → real web mode
-- **Agent sessions:** отдельная DeepSeek-сессия на `user` / agent id
-- **Session recovery:** авто-сброс устаревших chains/sessions
-- **Zero dependencies:** Node.js 18+, без npm-зависимостей
-
----
-
-## ⚡ Быстрый старт
+## ⚡ Quick Start
 
 ```bash
-git clone https://github.com/ForgetMeAI/FreeDeepseekAPI.git
+git clone https://github.com/qaderizadeh/FreeDeepseekAPI.git
 cd FreeDeepseekAPI
 npm run auth
 npm start
 ```
 
-`npm run auth` открывает меню авторизации:
+`npm run auth` opens the auth helper:
 
-1. выберите пункт `1`;
-2. войдите в DeepSeek в отдельном Chrome-профиле;
-3. отправьте короткое сообщение вроде `ok`;
-4. вернитесь в терминал и нажмите Enter.
+1. Choose `1` — Log in / refresh DeepSeek login
+2. A dedicated Chrome window opens — sign in to DeepSeek
+3. Send a short test message (e.g. `ok`) in that window
+4. Return to the terminal and press Enter
 
-`npm start` показывает меню запуска:
+`npm start` shows the startup menu:
 
-- `1` — авторизоваться / обновить DeepSeek login
-- `2` — показать модели и статусы
-- `3` — запустить proxy
-- `4` — выйти
+- `1` — log in / refresh DeepSeek login
+- `2` — show models and statuses
+- `3` — start the proxy (default)
+- `4` — exit
 
-Для headless/CI-запуска без меню:
+For headless / CI startup without the menu:
 
 ```bash
 NON_INTERACTIVE=1 npm start
-# или
+# or
 SKIP_ACCOUNT_MENU=1 npm start
 ```
 
-По умолчанию сервер слушает:
+The server listens on:
 
 ```text
 http://localhost:9655
 ```
 
-По умолчанию proxy доступен только с этого компьютера. Для доступа из сети
-явно задайте адрес и отдельный ключ proxy:
+By default the proxy is bound to loopback only. To expose it to the network, set a host **and** a proxy API key:
 
 ```bash
 HOST=0.0.0.0 PROXY_API_KEY='replace-with-a-long-random-value' npm start
 ```
 
-После этого передавайте ключ как `Authorization: Bearer <key>`. Без
-`PROXY_API_KEY` non-health endpoints остаются без авторизации, поэтому не
-публикуйте такой экземпляр в сеть.
+Clients then authenticate with `Authorization: Bearer <key>`. Without `PROXY_API_KEY`, non-health endpoints stay unauthenticated — never publish such an instance to the network.
 
-Browser-запросы разрешены с loopback-origin. Если UI открыт на другом адресе,
-добавьте его точный origin через запятую, например
-`PROXY_CORS_ORIGINS=https://ui.example.com,http://192.168.1.20:3000`.
-
----
-
-## 🪟 Windows запуск
-
-```powershell
-git clone https://github.com/ForgetMeAI/FreeDeepseekAPI.git
-cd FreeDeepseekAPI
-npm run auth
-npm start
-```
-
-Если Chrome установлен нестандартно, явно укажите путь:
-
-```powershell
-$env:CHROME_PATH="C:\Program Files\Google\Chrome\Application\chrome.exe"
-npm run auth
-```
-
-Если Chrome не найден, `npm run auth` теперь печатает готовые инструкции для Windows/macOS/Linux вместо загадочного stack trace.
-
----
-
-## 🐧 Linux / Chromium запуск
+Browser-origin requests are allowed from loopback only. If a UI runs elsewhere, add its exact origin as a comma-separated allowlist:
 
 ```bash
-git clone https://github.com/ForgetMeAI/FreeDeepseekAPI.git
-cd FreeDeepseekAPI
-CHROME_PATH=$(which chromium) npm run auth
-npm start
-```
-
-Если Chromium называется иначе:
-
-```bash
-CHROME_PATH=$(which chromium-browser) npm run auth
-# или
-CHROME_PATH=$(which google-chrome) npm run auth
+PROXY_CORS_ORIGINS=https://ui.example.com,http://192.168.1.20:3000 npm start
 ```
 
 ---
 
-## 🖥 VPS / headless запуск
+## 🖥 Claude Code
 
-Самый надёжный flow без Chrome на сервере:
-
-1. На домашнем ПК, где есть GUI/Chrome:
+Point Claude Code directly at the proxy:
 
 ```bash
-npm run auth
+export ANTHROPIC_BASE_URL="http://127.0.0.1:9655"
+export ANTHROPIC_AUTH_TOKEN="dummy-key"
+export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+claude --model deepseek-chat
 ```
 
-2. Скопируйте `deepseek-auth.json` на VPS:
-
-```bash
-scp deepseek-auth.json user@your-vps:/opt/FreeDeepseekAPI/deepseek-auth.json
-```
-
-3. На VPS импортируйте/проверьте файл и выставьте безопасные права:
-
-```bash
-cd /opt/FreeDeepseekAPI
-npm run auth:import -- --input ./deepseek-auth.json
-npm run doctor -- --offline
-```
-
-4. Запускайте proxy без интерактивного меню:
-
-```bash
-NON_INTERACTIVE=1 npm start
-```
-
-Можно импортировать не только готовый `deepseek-auth.json`, но и browser cookie export:
-
-```bash
-DEEPSEEK_TOKEN="<token>" npm run auth:import -- --input ./cookies.json
-```
-
-> Важно: `deepseek-auth.json` — это доступ к вашему DeepSeek Web login. Не коммитьте, не публикуйте, храните с правами `0600`.
+Recommended models: `deepseek-v4-pro` (Expert + reasoning — most reliable for agentic loops) or `deepseek-reasoner`. The proxy injects a compact tool reminder at the end of every turn and actively guards against the common agent failure modes: narration without a tool call, refusals, repeated identical tool calls, and stopping after a tool failure.
 
 ---
 
-## 🦭 Rootless Podman
+## 🧠 Models
 
-Контейнер предназначен только для non-interactive запуска proxy. Авторизацию
-через браузер выполните на хосте командой `npm run auth`: auth-скрипты и
-`deepseek-auth.json` в образ не копируются.
+`GET /v1/models` returns only aliases that are currently verified to work through this proxy.
 
-Запускайте Podman обычным пользователем, без `sudo`.
+### Working aliases
 
-1. Соберите локальный образ:
+| Alias | Web mode | Reasoning | Web search | Notes |
+| --- | --- | --- | --- | --- |
+| `deepseek-chat` | Fast (`default`) | no | no | base chat |
+| `deepseek-v3` | Fast (`default`) | no | no | compatible alias |
+| `deepseek-default` | Fast (`default`) | no | no | compatible alias |
+| `deepseek-reasoner` | Fast (`default`) | yes | no | `thinking_enabled=true` |
+| `deepseek-r1` | Fast (`default`) | yes | no | R1-compatible alias |
+| `deepseek-chat-search` | Fast (`default`) | no | yes | web search |
+| `deepseek-default-search` | Fast (`default`) | no | yes | web search alias |
+| `deepseek-reasoner-search` | Fast (`default`) | yes | yes | reasoning + search |
+| `deepseek-r1-search` | Fast (`default`) | yes | yes | R1-compatible + search |
+| `deepseek-expert` | Expert (`expert`) | no | no | Expert mode |
+| `deepseek-v4-pro` | Expert (`expert`) | yes | no | Expert + reasoning |
 
-```bash
-podman build --tag localhost/free-deepseek-api:local --file Containerfile .
-```
-
-2. Передайте DeepSeek auth и отдельный ключ proxy через Podman secrets:
-
-```bash
-podman secret create --replace free-deepseek-auth ./deepseek-auth.json
-
-printf 'Proxy API key: '
-IFS= read -r -s PROXY_API_KEY
-printf '\n'
-printf '%s' "$PROXY_API_KEY" |
-  podman secret create --replace free-deepseek-proxy-key -
-```
-
-Используйте длинный случайный ключ. Значение останется в переменной
-`PROXY_API_KEY` текущего shell, чтобы проверить API; оно не попадает в образ или
-командную строку Podman.
-
-3. Запустите контейнер с минимальными привилегиями:
+Full mapping:
 
 ```bash
-podman run --detach \
-  --name free-deepseek-api \
-  --publish 127.0.0.1:9655:9655 \
-  --secret free-deepseek-auth,target=deepseek-auth.json,uid=1000,gid=1000,mode=0400 \
-  --secret free-deepseek-proxy-key,target=proxy-api-key,uid=1000,gid=1000,mode=0400 \
-  --read-only \
-  --cap-drop=ALL \
-  --security-opt=no-new-privileges \
-  localhost/free-deepseek-api:local
-```
-
-Внутри контейнера заранее выставлены `NON_INTERACTIVE=1`, `HOST=0.0.0.0` и
-пути к обоим secrets. `REQUIRE_PROXY_API_KEY=1` не даст контейнеру запуститься,
-если secret с ключом отсутствует или пуст. На хосте порт публикуется только на
-`127.0.0.1`; не убирайте этот адрес без отдельного сетевого firewall/access
-policy.
-
-4. Проверьте liveness, readiness аккаунта и защищённый endpoint:
-
-```bash
-podman healthcheck run free-deepseek-api
-curl --fail http://127.0.0.1:9655/readyz
-curl --fail \
-  -H "Authorization: Bearer $PROXY_API_KEY" \
-  http://127.0.0.1:9655/v1/models
-```
-
-Встроенный healthcheck проверяет локальный `/health` (жив ли процесс).
-`/readyz` дополнительно вернёт `503`, если ни один DeepSeek auth-аккаунт сейчас
-не готов обслуживать запросы. Диагностика контейнера:
-
-```bash
-podman logs free-deepseek-api
-podman inspect --format '{{.State.Health.Status}}' free-deepseek-api
-```
-
-Остановка и удаление контейнера вместе с сохранёнными Podman secrets:
-
-```bash
-podman stop free-deepseek-api
-podman rm free-deepseek-api
-podman secret rm free-deepseek-auth free-deepseek-proxy-key
-unset PROXY_API_KEY
-```
-
-При ротации auth или proxy key замените соответствующий secret и пересоздайте
-контейнер, чтобы поведение не зависело от версии Podman.
-
----
-
-## 🩺 Diagnostics / doctor
-
-```bash
-npm run doctor
-# без сетевых запросов к DeepSeek:
-npm run doctor -- --offline
-```
-
-`doctor` проверяет:
-
-- найден ли `deepseek-auth.json` / `DEEPSEEK_AUTH_DIR`;
-- валидный ли JSON;
-- есть ли `token`, `cookie`, `wasmUrl`;
-- безопасные ли права файла на macOS/Linux (`0600`);
-- при обычном запуске — доступен ли DeepSeek PoW endpoint.
-
-Если видите `data.biz_data is null`, `fetch failed`, `401/403/429` или Hermes/OpenCode не видит модели — первым делом запускайте `npm run doctor`.
-
----
-
-## ♻️ Session reuse и сброс чатов
-
-FreeDeepseekAPI не создаёт новый DeepSeek чат на каждый HTTP-запрос без причины. Логика такая:
-
-- один `x-agent-session`, `session` или `user` → одна DeepSeek chat session;
-- если session id уже есть — proxy переиспользует его и продолжает chain через `parent_message_id`;
-- auto-reset происходит при TTL, ошибке DeepSeek session или слишком длинной цепочке сообщений;
-- локальная history сохраняется коротким контекстом, чтобы новая DeepSeek session могла продолжить разговор.
-- длинные agent-запросы перед отправкой ограничиваются `DEEPSEEK_MAX_PROMPT_CHARS` (по умолчанию 80 000 символов): сохраняются начало задачи, свежие tool results и tool adapter;
-- если клиент уже прислал multi-turn history, локальная recovery-history второй раз не добавляется;
-- пустой ответ повторяется максимум `DEEPSEEK_MAX_RETRIES` раз (по умолчанию 2), причём на каждом retry контекст уменьшается.
-
-Явно задать agent/session:
-
-```bash
-curl -X POST http://localhost:9655/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "x-agent-session: my-agent" \
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Привет"}]}'
-```
-
-Посмотреть активные sessions:
-
-```bash
-curl http://localhost:9655/v1/sessions
-```
-
-Сбросить одну session:
-
-```bash
-curl -X POST "http://localhost:9655/reset-session?agent=my-agent"
-```
-
-Сбросить все sessions:
-
-```bash
-curl -X POST "http://localhost:9655/reset-session?agent=all"
-```
-
-Почему чаты всё равно появляются в DeepSeek Web: proxy работает через внутренний Web Chat API, а DeepSeek хранит реальные chat sessions у себя. Это нормально для web-proxy. Задача session reuse — не плодить новые чаты без необходимости и аккуратно сбрасываться только когда chain протух/сломался.
-
----
-
-## 👥 Multi-account pool
-
-Можно подключить несколько auth-файлов. Правильная модель: sticky account per agent/session — proxy не переключает аккаунт внутри живой DeepSeek-сессии. Если аккаунт получил `401/403/429` и ушёл в cooldown, session безопасно сбрасывается и новый запрос может перейти на другой доступный аккаунт.
-
-Вариант 1 — директория с auth-файлами:
-
-```bash
-mkdir -p accounts
-cp deepseek-auth-main.json accounts/main.json
-cp deepseek-auth-backup.json accounts/backup.json
-chmod 600 accounts/*.json
-DEEPSEEK_AUTH_DIR=./accounts NON_INTERACTIVE=1 npm start
-```
-
-Вариант 2 — список файлов:
-
-```bash
-DEEPSEEK_AUTH_PATH="./accounts/main.json,./accounts/backup.json" NON_INTERACTIVE=1 npm start
-```
-
-Как работает pool:
-
-- новый agent/session получает доступный аккаунт round-robin;
-- выбранный аккаунт закрепляется за session (`sticky`);
-- при `401`, `403`, `429` аккаунт уходит в cooldown;
-- если sticky-аккаунт session ушёл в cooldown, старая DeepSeek-сессия сбрасывается, чтобы не долбить rate-limited/expired аккаунт;
-- статус аккаунтов виден в `/health` без путей к auth-файлам и без имён файлов;
-- auth-файлы должны храниться с правами `0600`.
-
-Настроить cooldown:
-
-```bash
-DEEPSEEK_ACCOUNT_COOLDOWN_MS=600000 npm start
-```
-
----
-
-## 🔑 Идеи для консольной авторизации
-
-Парольный flow из PR #3 можно делать, но безопаснее не хранить пароль и не делать это дефолтом. Нормальная реализация:
-
-1. `npm run auth:console` спрашивает email/телефон и пароль через hidden prompt.
-2. Пароль держится только в памяти процесса, не пишется в файлы/logs/history.
-3. Скрипт повторяет Web login flow через `fetch`/CDP: получает captcha/verify challenge, отдаёт человеку ссылку/код, ждёт подтверждение.
-4. После успешного login сохраняется только `deepseek-auth.json` стандартного формата.
-5. Если DeepSeek просит captcha/2FA — скрипт честно говорит “открой ссылку, пройди проверку, нажми Enter”, а не пытается обходить защиту.
-6. Для VPS лучше режим `auth:console --no-save-password --output deepseek-auth.json`.
-
-Минимальный безопасный MVP: console auth только интерактивный, без env-пароля. Допустимый automation-вариант: `DEEPSEEK_EMAIL=... npm run auth:console`, но пароль всё равно вводится hidden prompt.
-
----
-
-## ✅ Проверка работы
-
-```bash
-curl http://localhost:9655/
-curl http://localhost:9655/v1/models
 curl http://localhost:9655/v1/model-capabilities
 ```
 
-Если всё ок, `/health` вернёт статус сервера, список поддерживаемых aliases и `config_ready: true`.
+Per the official DeepSeek V4 Preview page, `deepseek-chat` and `deepseek-reasoner` currently route to `deepseek-v4-flash` (non-thinking / thinking). The proxy reports both the web mode (`default` / Fast) and the current official routing (`DeepSeek-V4-Flash`).
+
+- `default` (UI: Fast) — works; supports `thinking_enabled` and `search_enabled`.
+- `expert` (UI: Expert) — works via the current web contract (`x-client-version=2.0.0`); supports `thinking_enabled`. Exposed as `deepseek-expert` (no reasoning) and `deepseek-v4-pro` (Expert + reasoning).
+- `vision` (UI: Recognition) — visible in remote config but the direct Web API currently returns `backend_err_by_model`, so `deepseek-vision` stays hidden.
+
+Web search is not available for Expert mode in the remote config, so `deepseek-expert-search` remains unsupported.
 
 ---
 
-## 🧪 Примеры запросов
+## 🔌 Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/` or `/health` | proxy status |
+| `GET` | `/v1/models` | list working OpenAI-compatible aliases |
+| `GET` | `/v1/model-capabilities` | full alias → real model / capability mapping |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible Chat Completions |
+| `POST` | `/v1/messages` | Anthropic Messages API shim |
+| `POST` | `/v1/responses` | OpenAI Responses API shim |
+| `GET` | `/v1/sessions` | active local agent sessions |
+| `POST` | `/reset-session?agent=<id>` | reset one session |
+| `POST` | `/reset-session?agent=all` | reset all sessions |
+
+---
+
+## 🧪 Example Requests
 
 ### Chat Completions
 
@@ -437,7 +178,7 @@ curl -X POST http://localhost:9655/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "deepseek-chat",
-    "messages": [{"role": "user", "content": "Привет! Ответь одной фразой."}],
+    "messages": [{"role": "user", "content": "Hello! Reply in one sentence."}],
     "stream": false
   }'
 ```
@@ -449,18 +190,18 @@ curl -X POST http://localhost:9655/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "deepseek-reasoner",
-    "messages": [{"role": "user", "content": "Реши коротко: почему небо голубое?"}],
+    "messages": [{"role": "user", "content": "Briefly: why is the sky blue?"}],
     "stream": false
   }'
 ```
 
-Для reasoning-моделей API отдаёт цепочку размышления отдельно от финального ответа:
+Reasoning models return the chain of thought separately from the final answer:
 
 - non-stream: `choices[0].message.reasoning_content`
 - stream: `choices[0].delta.reasoning_content`
 - usage: `usage.completion_tokens_details.reasoning_tokens`
 
-`reasoning_tokens` — приблизительная оценка по извлечённому DeepSeek Web `THINK`-тексту, потому что web stream не отдаёт официальный token usage по reasoning отдельно.
+`reasoning_tokens` is an approximation derived from the extracted DeepSeek Web `THINK` text.
 
 ### Web search
 
@@ -469,7 +210,7 @@ curl -X POST http://localhost:9655/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "deepseek-chat-search",
-    "messages": [{"role": "user", "content": "Найди свежий факт про DeepSeek и ответь кратко."}],
+    "messages": [{"role": "user", "content": "Find a recent fact about DeepSeek and reply briefly."}],
     "stream": false
   }'
 ```
@@ -481,7 +222,7 @@ curl -N -X POST http://localhost:9655/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "deepseek-chat",
-    "messages": [{"role": "user", "content": "Напиши короткую шутку."}],
+    "messages": [{"role": "user", "content": "Tell me a short joke."}],
     "stream": true
   }'
 ```
@@ -494,18 +235,9 @@ curl -X POST http://localhost:9655/v1/messages \
   -d '{
     "model": "deepseek-chat",
     "max_tokens": 512,
-    "messages": [{"role": "user", "content": "Ответь ровно OK"}],
+    "messages": [{"role": "user", "content": "Reply exactly OK"}],
     "stream": false
   }'
-```
-
-Для Claude Code можно указывать backend напрямую:
-
-```bash
-export ANTHROPIC_BASE_URL="http://127.0.0.1:9655"
-export ANTHROPIC_AUTH_TOKEN="dummy-key"
-export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
-claude --model deepseek-chat
 ```
 
 ### OpenAI Responses API
@@ -515,130 +247,211 @@ curl -X POST http://localhost:9655/v1/responses \
   -H "Content-Type: application/json" \
   -d '{
     "model": "deepseek-chat",
-    "input": "Ответь ровно OK",
+    "input": "Reply exactly OK",
     "stream": false
   }'
 ```
 
 ### Tool calling
 
-FreeDeepseekAPI принимает:
+The proxy accepts OpenAI `tools`, Anthropic `tools`, and Responses API function tools. Because DeepSeek Web has no native tool API, the proxy prompt-emulates tool calling and parses the model's output. Supported formats:
 
-- OpenAI `tools`;
-- Anthropic `tools`;
-- Responses API function tools.
-
-Прокси просит DeepSeek вернуть строгий JSON tool call, но также умеет парсить fallback-форматы:
-
-- `TOOL_CALL:`
-- fenced JSON with an explicit `tool_call`, `tool_calls`, or `function_call` envelope
-- `<tool_call>...</tool_call>`
-- DeepSeek DSML (`<｜DSML｜tool_calls>...`) и Web-вариант с `<｜｜DSML｜｜ Tool Calls>`
+- strict JSON: `{"tool_call":{"name":"...","arguments":{...}}}`
+- legacy: `TOOL_CALL: name` + `arguments: {...}`
+- fenced JSON with a `tool_call` / `tool_calls` / `function_call` envelope
+- XML-ish `<tool_call>...</tool_call>`
+- DeepSeek DSML (`<｜DSML｜tool_calls>...`) and the doubled-bar Web variant
 
 ---
 
-## 🧠 Модели
+## 👥 Multi-Account Pool
 
-`GET /v1/models` возвращает только aliases, которые сейчас проверены и работают через этот proxy.
+Connect several auth files for failover and rate-limit resilience. The model is *sticky account per agent/session* — the proxy never switches accounts mid-session.
 
-### Рабочие aliases
-
-| Alias | Web mode | Reasoning | Web search | Комментарий |
-| --- | --- | --- | --- | --- |
-| `deepseek-chat` | `Быстрый` / `default` | нет | нет | базовый chat |
-| `deepseek-v3` | `Быстрый` / `default` | нет | нет | совместимый alias |
-| `deepseek-default` | `Быстрый` / `default` | нет | нет | совместимый alias |
-| `deepseek-reasoner` | `Быстрый` / `default` | да | нет | `thinking_enabled=true` |
-| `deepseek-r1` | `Быстрый` / `default` | да | нет | R1-compatible alias |
-| `deepseek-chat-search` | `Быстрый` / `default` | нет | да | web search |
-| `deepseek-default-search` | `Быстрый` / `default` | нет | да | web search alias |
-| `deepseek-reasoner-search` | `Быстрый` / `default` | да | да | reasoning + search |
-| `deepseek-r1-search` | `Быстрый` / `default` | да | да | R1-compatible + search |
-| `deepseek-expert` | `Эксперт` / `expert` | нет | нет | Expert mode |
-| `deepseek-v4-pro` | `Эксперт` / `expert` | да | нет | Expert + reasoning |
-
-Полный маппинг:
+Option 1 — directory of auth files:
 
 ```bash
-curl http://localhost:9655/v1/model-capabilities
+mkdir -p accounts
+cp deepseek-auth-main.json accounts/main.json
+cp deepseek-auth-backup.json accounts/backup.json
+chmod 600 accounts/*.json
+DEEPSEEK_AUTH_DIR=./accounts NON_INTERACTIVE=1 npm start
 ```
 
-По официальной странице DeepSeek V4 Preview `deepseek-chat` и `deepseek-reasoner` сейчас route'ятся в `deepseek-v4-flash` non-thinking/thinking. В самом `chat.deepseek.com` direct stream точное имя чекпойнта не отдаётся (`model: ""`), поэтому proxy фиксирует одновременно web-режим (`default` / `Быстрый`) и актуальную официальную маршрутизацию (`DeepSeek-V4-Flash`).
-
-Текущий вывод DeepSeek Web remote config показывает такие web-режимы:
-
-- `default` / UI `Быстрый` — работает; поддерживает `thinking_enabled` и `search_enabled`.
-- `expert` / UI `Эксперт` — работает через актуальный web-контракт (`x-client-version=2.0.0`) и поддерживает `thinking_enabled`. В `/v1/models` выдаются `deepseek-expert` без reasoning и `deepseek-v4-pro` как Expert + reasoning.
-- `vision` / UI `Распознавание` — виден в remote config, но сейчас direct Web API возвращает `backend_err_by_model` (`Vision is temporarily unavailable`). Поэтому `deepseek-vision` скрыт из `/v1/models`.
-
-Search для Expert по remote config недоступен, поэтому `deepseek-expert-search` остаётся unsupported.
-
----
-
-## 🔌 Endpoints
-
-| Method | Path | Назначение |
-| --- | --- | --- |
-| `GET` | `/` или `/health` | статус proxy |
-| `GET` | `/v1/models` | список рабочих OpenAI-compatible aliases |
-| `GET` | `/v1/model-capabilities` | полный маппинг aliases, real model, capabilities |
-| `POST` | `/v1/chat/completions` | OpenAI-compatible Chat Completions |
-| `POST` | `/v1/messages` | Anthropic Messages API shim |
-| `POST` | `/v1/responses` | OpenAI Responses API shim |
-| `GET` | `/v1/sessions` | активные локальные agent sessions |
-| `POST` | `/reset-session?agent=<id>` | сбросить одну session |
-| `POST` | `/reset-session?agent=all` | сбросить все sessions |
-
----
-
-## 🖥 Open WebUI
-
-Base URL для Open WebUI в Docker:
-
-```text
-http://host.docker.internal:9655/v1
-```
-
-Для локального запуска без Docker:
-
-```text
-http://localhost:9655/v1
-```
-
-Если `PROXY_API_KEY` не задан, API key можно указать любой. Если ключ задан,
-клиент должен передавать именно его — proxy проверяет bearer token перед
-доступом к моделям, сессиям и completions.
-
----
-
-## 🔐 Обновить логин
+Option 2 — comma-separated file list:
 
 ```bash
+DEEPSEEK_AUTH_PATH="./accounts/main.json,./accounts/backup.json" NON_INTERACTIVE=1 npm start
+```
+
+How the pool works:
+
+- a new agent/session gets an available account round-robin;
+- the chosen account is pinned to the session (`sticky`);
+- on `401`, `403`, or `429` the account enters cooldown;
+- if a session's sticky account is cooling down, the old DeepSeek session is reset so it never hammers a rate-limited account;
+- account status is visible in `/health` (no paths or file names);
+- auth files should be kept with `0600` permissions.
+
+Cooldown tuning:
+
+```bash
+DEEPSEEK_ACCOUNT_COOLDOWN_MS=600000 npm start
+```
+
+---
+
+## ♻️ Session Reuse & Chat Reset
+
+FreeDeepseekAPI does not create a new DeepSeek chat for every request without reason:
+
+- one `x-agent-session`, `session`, or `user` → one DeepSeek chat session;
+- existing session ids are reused and continued via `parent_message_id`;
+- auto-reset happens on TTL, DeepSeek session errors, or over-long message chains;
+- local history is kept as a compact context so a fresh DeepSeek session can continue the conversation;
+- long agent requests are capped at `DEEPSEEK_MAX_PROMPT_CHARS` (default 80 000 chars) — the task head, fresh tool results, and the tool adapter survive;
+- if the client already sent multi-turn history, the local recovery history is not injected a second time;
+- empty responses are retried up to `DEEPSEEK_MAX_RETRIES` times (default 2), shrinking context on each retry.
+
+Set an explicit agent/session:
+
+```bash
+curl -X POST http://localhost:9655/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "x-agent-session: my-agent" \
+  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+List active sessions:
+
+```bash
+curl http://localhost:9655/v1/sessions
+```
+
+Reset one session:
+
+```bash
+curl -X POST "http://localhost:9655/reset-session?agent=my-agent"
+```
+
+Reset all sessions:
+
+```bash
+curl -X POST "http://localhost:9655/reset-session?agent=all"
+```
+
+---
+
+## 🐧 Linux / Windows / VPS
+
+**Linux / Chromium:**
+
+```bash
+git clone https://github.com/qaderizadeh/FreeDeepseekAPI.git
+cd FreeDeepseekAPI
+CHROME_PATH=$(which chromium) npm run auth
+npm start
+```
+
+**Windows (PowerShell):**
+
+```powershell
+git clone https://github.com/qaderizadeh/FreeDeepseekAPI.git
+cd FreeDeepseekAPI
 npm run auth
 npm start
 ```
 
-Если DeepSeek начал отвечать `401`, `403` или просит новый PoW/session — повторите `npm run auth` и обновите сохранённую browser-сессию.
+If Chrome is installed in a non-standard location, set `CHROME_PATH` explicitly. When Chrome is not found, `npm run auth` prints ready-made instructions instead of a stack trace.
 
-Локальные файлы авторизации не должны попадать в GitHub:
+**VPS / headless:**
 
-- `deepseek-auth.json`
-- `.chrome-profile-deepseek/`
-- `.env`
+1. On a machine with a GUI, run `npm run auth`.
+2. Copy the auth file to the server:
 
-Они уже добавлены в `.gitignore`.
+```bash
+scp deepseek-auth.json user@your-vps:/opt/FreeDeepseekAPI/deepseek-auth.json
+```
+
+3. Import and verify on the server:
+
+```bash
+cd /opt/FreeDeepseekAPI
+npm run auth:import -- --input ./deepseek-auth.json
+npm run doctor -- --offline
+```
+
+4. Start the proxy headless:
+
+```bash
+NON_INTERACTIVE=1 npm start
+```
+
+> 🔒 `deepseek-auth.json` is your DeepSeek Web login — never commit it, never publish it, keep it at `0600`.
 
 ---
 
-## 🧪 Тесты
+## 🦭 Rootless Podman / Docker
 
-Синтаксическая проверка проекта:
+The container is for non-interactive proxy startup only. Run browser auth on the host with `npm run auth` — auth scripts and `deepseek-auth.json` are not copied into the image.
+
+```bash
+podman build --tag localhost/free-deepseek-api:local --file Containerfile .
+
+podman secret create --replace free-deepseek-auth ./deepseek-auth.json
+printf 'Proxy API key: '; IFS= read -r -s PROXY_API_KEY; printf '\n'
+printf '%s' "$PROXY_API_KEY" | podman secret create --replace free-deepseek-proxy-key -
+
+podman run --detach \
+  --name free-deepseek-api \
+  --publish 127.0.0.1:9655:9655 \
+  --secret free-deepseek-auth,target=deepseek-auth.json,uid=1000,gid=1000,mode=0400 \
+  --secret free-deepseek-proxy-key,target=proxy-api-key,uid=1000,gid=1000,mode=0400 \
+  --read-only \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  localhost/free-deepseek-api:local
+```
+
+The image presets `NON_INTERACTIVE=1`, `HOST=0.0.0.0`, and both secret paths; `REQUIRE_PROXY_API_KEY=1` prevents startup when the key secret is missing or empty. The port is published on `127.0.0.1` only — keep it that way without a dedicated firewall/access policy.
+
+```bash
+podman healthcheck run free-deepseek-api
+curl --fail http://127.0.0.1:9655/readyz
+curl --fail -H "Authorization: Bearer $PROXY_API_KEY" http://127.0.0.1:9655/v1/models
+```
+
+---
+
+## 🩺 Diagnostics
+
+```bash
+npm run doctor
+# skip network checks:
+npm run doctor -- --offline
+```
+
+`doctor` checks that:
+
+- `deepseek-auth.json` / `DEEPSEEK_AUTH_DIR` exists;
+- the JSON is valid;
+- `token`, `cookie`, and `wasmUrl` are present;
+- file permissions are safe on macOS/Linux (`0600`);
+- the DeepSeek PoW endpoint is reachable (unless `--offline`).
+
+If you see `data.biz_data is null`, `fetch failed`, `401/403/429`, or clients can't see models — run `npm run doctor` first.
+
+---
+
+## 🧪 Tests
+
+Syntax checks plus unit tests:
 
 ```bash
 npm test
 ```
 
-Live smoke-тесты против запущенного локального proxy:
+Live smoke tests against a running proxy:
 
 ```bash
 BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
@@ -646,19 +459,47 @@ BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
 
 ---
 
-## 📌 Статус проекта
+## 📖 Docs
 
-FreeDeepseekAPI — экспериментальный web-chat proxy для локального использования и интеграций. Он зависит от текущего контракта DeepSeek Web Chat, поэтому при изменениях на стороне DeepSeek может потребоваться обновление auth/session logic или model mapping.
-
-Если что-то перестало работать:
-
-1. обновите логин через `npm run auth`;
-2. проверьте `/v1/model-capabilities`;
-3. повторите запрос на свежей сессии;
-4. если проблема сохраняется — вероятно, DeepSeek изменил внутренний Web API.
+- [API Documentation](docs/api-documentation.md) — architecture, reverse-engineered DeepSeek Web endpoints, request/response formats, sessions, tool calling, error codes.
+- [AGENTS.md](AGENTS.md) — orientation for AI agents working in this repo.
 
 ---
 
+## 🔐 Security Notes
+
+- `deepseek-auth.json`, `deepseek-auth-*.json`, `.env`, and Chrome profiles are gitignored — never commit them.
+- Rotate your DeepSeek login with `npm run auth` when the proxy returns `401`/`403` or asks for a fresh PoW.
+- If `PROXY_API_KEY` is unset, any bearer token is accepted; set a strong key before exposing the server beyond loopback.
+
+---
+
+## 📌 Project Status
+
+FreeDeepseekAPI is an experimental web-chat proxy for local use and integrations. It depends on the current DeepSeek Web Chat contract, so upstream changes may require updates to the auth/session logic or model mapping.
+
+If something stops working:
+
+1. refresh the login via `npm run auth`;
+2. check `/v1/model-capabilities`;
+3. retry on a fresh session;
+4. if the issue persists, DeepSeek likely changed its internal Web API.
+
+---
+
+## 👤 About the Author
+
+Built and maintained by **[Ramadan Qaderizadeh](https://github.com/qaderizadeh)**.
+
+This project showcases:
+
+- **Reverse engineering** — DeepSeek's internal Web API, PoW challenge protocol, and SHA3 WASM solver
+- **Protocol shims** — OpenAI Chat Completions, Anthropic Messages, and OpenAI Responses compatibility layers
+- **LLM agent engineering** — prompt-emulated tool calling with robust multi-format parsing, plus reliability guards for long agentic sessions (narration fallback, loop breaker, tool-failure recovery)
+- **Resilient async Node.js** — streaming SSE, session pooling, multi-account failover, rate-limit handling with backoff
+- **Containerization** — hardened rootless Podman image with secrets and minimal privileges
+- **Browser automation** — Chrome CDP auth flows, Playwright screenshot tooling
+
 <p align="center">
-  <strong>ForgetMeAI</strong> · <a href="https://t.me/forgetmeai">Telegram</a>
+  <strong>Ramadan Qaderizadeh</strong> · <a href="https://github.com/qaderizadeh">GitHub</a>
 </p>

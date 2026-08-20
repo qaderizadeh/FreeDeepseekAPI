@@ -39,7 +39,7 @@ async function liveCheck(auth) {
     'User-Agent': 'Mozilla/5.0 Chrome/149.0.0.0 Safari/537.36',
     'x-client-platform': 'web',
     'x-client-version': '2.0.0',
-    'x-client-locale': 'ru',
+    'x-client-locale': 'en',
     'x-client-timezone-offset': '14400',
     'x-app-version': '2.0.0',
     'Authorization': `Bearer ${auth.token || ''}`,

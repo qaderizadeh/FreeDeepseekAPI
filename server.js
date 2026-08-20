@@ -77,7 +77,7 @@ function printBanner() {
 ██      ██   ██ ██      ██      ██   ██ ██      ██      ██      ██  ██
 ██      ██   ██ ███████ ███████ ██████  ███████ ███████ ███████ ██   ██
 
-   FreeDeepseekAPI — API-прокси для DeepSeek Web Chat
+   FreeDeepseekAPI — API proxy for DeepSeek Web Chat
    ${formatWatermark()}
 `);
 }
@@ -165,12 +165,16 @@ const configuredPromptChars = Number(process.env.DEEPSEEK_MAX_PROMPT_CHARS);
 const MAX_UPSTREAM_PROMPT_CHARS = Number.isFinite(configuredPromptChars)
     ? Math.max(MIN_UPSTREAM_PROMPT_CHARS, Math.floor(configuredPromptChars))
     : 80000;
+// Telegram delivery helper: when enabled, screenshot paths found in tool results
+// are appended to responses as `MEDIA:<path>` lines. OFF by default — Claude Code
+// and other OpenAI/Anthropic clients do not want MEDIA tags injected.
+const INJECT_MEDIA_PATHS = isTruthy(process.env.DEEPSEEK_INJECT_MEDIA);
 function buildBaseHeaders(config = DS_CONFIG) {
     return {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
         "x-client-platform": "web",
         "x-client-version": "2.0.0",
-        "x-client-locale": "ru",
+        "x-client-locale": "en",
         "x-client-timezone-offset": "14400",
         "x-app-version": "2.0.0",
         "Authorization": `Bearer ${config.token || ''}`,
@@ -367,30 +371,30 @@ function sweepIdleSessions(maxIdleMs = SESSION_TTL_MS * 2) {
 // shared with client.js. Called as solvePOW(challenge, wasmUrl).
 
 const MODEL_CONFIGS = {
-    // DeepSeek Web real model_type: default / UI name: "Быстрый".
+    // DeepSeek Web real model_type: default / UI name: "Fast" (Russian UI: "Быстрый").
     // Public model family: DeepSeek-V3.2-Exp chat mode (fast, no visible reasoning).
     'deepseek-chat': {
         model_type: 'default', thinking_enabled: false, search_enabled: false,
-        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web “Быстрый” / default)',
+        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web Fast mode / default)',
         capabilities: { reasoning: false, web_search: false, files: true },
         supported: true,
     },
     'deepseek-v3': {
         model_type: 'default', thinking_enabled: false, search_enabled: false,
-        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web “Быстрый” / default)',
+        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web Fast mode / default)',
         capabilities: { reasoning: false, web_search: false, files: true },
         supported: true,
     },
     'deepseek-default': {
         model_type: 'default', thinking_enabled: false, search_enabled: false,
-        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web “Быстрый” / default)',
+        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web Fast mode / default)',
         capabilities: { reasoning: false, web_search: false, files: true },
         supported: true,
     },
     // Same DeepSeek Web default model, but with thinking_enabled=true. UI exposes it as thinking/reasoning mode.
     'deepseek-reasoner': {
         model_type: 'default', thinking_enabled: true, search_enabled: false,
-        real_model: 'DeepSeek-V4-Flash thinking mode (DeepSeek Web “Быстрый” + thinking_enabled)',
+        real_model: 'DeepSeek-V4-Flash thinking mode (DeepSeek Web Fast mode + thinking_enabled)',
         capabilities: { reasoning: true, web_search: false, files: true },
         supported: true,
     },
@@ -402,13 +406,13 @@ const MODEL_CONFIGS = {
     },
     'deepseek-chat-search': {
         model_type: 'default', thinking_enabled: false, search_enabled: true,
-        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web “Быстрый” / default) + web search',
+        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web Fast mode / default) + web search',
         capabilities: { reasoning: false, web_search: true, files: true },
         supported: true,
     },
     'deepseek-default-search': {
         model_type: 'default', thinking_enabled: false, search_enabled: true,
-        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web “Быстрый” / default) + web search',
+        real_model: 'DeepSeek-V4-Flash non-thinking (DeepSeek Web Fast mode / default) + web search',
         capabilities: { reasoning: false, web_search: true, files: true },
         supported: true,
     },
@@ -424,29 +428,29 @@ const MODEL_CONFIGS = {
         capabilities: { reasoning: true, web_search: true, files: true },
         supported: true,
     },
-    // DeepSeek Web UI name: “Эксперт”. Requires current web client headers (x-client-version=2.0.0).
+    // DeepSeek Web UI name: "Expert" (Russian UI: "Эксперт"). Requires current web client headers (x-client-version=2.0.0).
     'deepseek-expert': {
         model_type: 'expert', thinking_enabled: false, search_enabled: false,
-        real_model: 'DeepSeek Web “Эксперт” (limited resources)',
+        real_model: 'DeepSeek Web Expert mode (limited resources)',
         capabilities: { reasoning: false, web_search: false, files: false },
         supported: true,
     },
     'deepseek-v4-pro': {
         model_type: 'expert', thinking_enabled: true, search_enabled: false,
-        real_model: 'DeepSeek Web “Эксперт” + thinking mode (exposed as deepseek-v4-pro alias)',
+        real_model: 'DeepSeek Web Expert mode + thinking (exposed as deepseek-v4-pro alias)',
         capabilities: { reasoning: true, web_search: false, files: false },
         supported: true,
     },
     'deepseek-expert-search': {
         model_type: 'expert', thinking_enabled: false, search_enabled: true,
-        real_model: 'DeepSeek Web “Эксперт” + search requested, but Expert has search_feature=null in remote config',
+        real_model: 'DeepSeek Web Expert mode + search requested, but Expert has search_feature=null in remote config',
         capabilities: { reasoning: false, web_search: false, files: false },
         supported: false,
         unavailable_reason: 'Expert mode is rejected; remote config says search is not available for Expert.',
     },
     'deepseek-vision': {
         model_type: 'vision', thinking_enabled: false, search_enabled: false,
-        real_model: 'DeepSeek Web “Распознавание” / image understanding beta',
+        real_model: 'DeepSeek Web Recognition mode / image understanding beta',
         capabilities: { reasoning: false, web_search: false, files: true, vision: true },
         supported: false,
         unavailable_reason: 'Current Web API returns: Vision is temporarily unavailable (backend_err_by_model).',
@@ -711,18 +715,26 @@ function formatToolDefinitions(tools) {
     }, 0);
     const compactSchemas = rawSchemaChars > Math.floor(MAX_UPSTREAM_PROMPT_CHARS * 0.4);
     let text = '\n\n--- TOOL REQUEST SYSTEM ---\n';
-    text += 'You are an AI that ONLY REASONS and REQUESTS tool executions. You do NOT run any commands yourself.\n';
-    text += 'When you need data from the local server, REQUEST exactly one tool call. Prefer strict JSON:\n';
+    text += 'You are an agent assistant. You never act yourself: to do anything you MUST emit a tool request.\n';
+    text += 'The local gateway executes the tool and sends the result back to you in the next message.\n\n';
+    text += 'CRITICAL — ALWAYS REQUEST A TOOL WHEN ONE APPLIES:\n';
+    text += '- If any available tool can help answer the user\'s latest request, you MUST emit that tool call.\n';
+    text += '- Do NOT answer from memory, do NOT refuse, do NOT say you cannot do it, and do NOT describe what you "will" do. Just emit the call.\n';
+    text += '- You have no private real-time data: anything you cannot already know must come from a tool call.\n';
+    text += '- After a tool executes, report its real output. If the tool failed or could not run, say so honestly — NEVER fabricate, mock, or simulate results.\n\n';
+    text += 'Tool call format — strict JSON (preferred):\n';
     text += '{"tool_call":{"name":"<function_name>","arguments":{...}}}\n\n';
     text += 'Legacy format is also accepted: TOOL_CALL: <function_name>\narguments: <JSON arguments>\n\n';
-    text += 'Your response will be sent to the local gateway, which executes the command and sends the output back in the next message.\n\n';
+    text += 'Example (asking to read a file):\n';
+    text += '{"tool_call":{"name":"read_file","arguments":{"path":"/etc/hosts"}}}\n\n';
     text += 'RULES:\n';
-    text += '1. You ONLY output the tool request — you never run anything yourself\n';
-    text += '2. Do NOT simulate, guess, or fabricate command output — wait for the actual result\n';
+    text += '1. When a tool applies, output ONLY the tool request — nothing before or after it\n';
+    text += '2. Do NOT simulate, guess, or fabricate command output — wait for the actual result, and NEVER present mock or placeholder output as a real result\n';
     text += '3. The tool runs on ' + SERVER_HOST + ' (' + SERVER_PUBLIC_IP + '), the local server — NOT on DeepSeek\n';
     text += '4. After the tool executes, the result will be sent to you as a new user/tool message\n';
-    text += '5. Never add explanation before or after the tool request when requesting a tool\n';
-    text += '6. Keep arguments compact. Do not include large file contents unless the tool schema requires it.\n\n';
+    text += '5. Never refuse or claim you lack access when a relevant tool exists — call the tool instead; but if the tool errors or required software is missing, report that honestly rather than faking the outcome\n';
+    text += '6. Only if no tool is relevant, answer the user directly in plain text\n';
+    text += '7. Keep arguments compact. Do not include large file contents unless the tool schema requires it.\n\n';
     text += 'Available functions:\n';
     for (const tool of tools) {
         if (tool.type === 'function' && tool.function) {
@@ -736,9 +748,15 @@ function formatToolDefinitions(tools) {
         }
     }
     text += '\n--- END TOOL REQUEST SYSTEM ---\n';
-    text += '\nREMEMBER: Request tools only with strict JSON or TOOL_CALL legacy format. Never simulate results.';
+    text += '\nREMEMBER: Request tools only with strict JSON or TOOL_CALL legacy format. Never simulate results and never refuse when a tool applies.';
     return text;
 }
+
+// A compact reminder appended to the END of every conversation turn when tools
+// are present. In long agent sessions the tool instruction in the system prompt
+// gets diluted by accumulated context; this keeps tool-compliance at the top of
+// the model's attention for the latest request.
+const TOOL_TAIL_REMINDER = '\n\n[REMINDER] If any available tool applies to the user\'s latest request, respond ONLY with the strict JSON tool call: {"tool_call":{"name":"<function_name>","arguments":{...}}}. Never narrate what you will do or say you cannot do it — emit the call.';
 
 const MAX_TOOL_MARKUP_CHARS = 256 * 1024;
 const MAX_TOOL_ARGUMENT_CHARS = 128 * 1024;
@@ -1098,6 +1116,57 @@ function parseDsmlToolCall(text) {
 
 function looksLikeToolCallMarkup(text) {
     return /TOOL_CALL:\s*[\w-]+|<\s*tool_call\b|[|｜]+\s*DSML\s*[|｜]+|[<＜]\s*\/?\s*(?:DSML)?(?:[\w.-]+:)?(?:tool[\s_-]*calls|function[\s_-]*calls|invoke)\b|["'](?:tool_call|tool_calls|function_call)["']\s*:/i.test(String(text || ''));
+}
+
+// Action verbs that strongly suggest the model intends to *do* something rather
+// than merely explain. Kept deliberately narrow so benign prose like
+// "I'll explain" or "I'll walk you through" does not trigger a re-prompt.
+const TOOL_INTENT_ACTION_VERBS = new Set([
+    'check', 'look', 'search', 'find', 'fetch', 'retrieve', 'read', 'open',
+    'inspect', 'run', 'execute', 'perform', 'write', 'create', 'edit', 'update',
+    'delete', 'remove', 'list', 'scan', 'test', 'install', 'uninstall', 'download',
+    'upload', 'copy', 'move', 'rename', 'restart', 'stop', 'start', 'build',
+    'deploy', 'commit', 'clone', 'generate', 'convert', 'query', 'connect', 'ping',
+    'resolve', 'verify', 'validate', 'compute', 'calculate', 'analyze', 'measure',
+    'monitor', 'set', 'change', 'add', 'append', 'try', 'attempt', 'fix', 'setup',
+    'configure', 'debug', 'investigate', 'navigate', 'save', 'push', 'pull', 'merge',
+    'review', 'handle', 'manage', 'process',
+]);
+
+// Intent phrases that precede a declared action ("I'll", "Let me", ...).
+const TOOL_INTENT_PHRASE_RE = /\b(?:I'?ll|I'?d|I\s+will|I\s+would|let\s+me|(?:I'?m|I\s+am)\s+(?:going|about)\s+to|I\s+(?:need|should|want)\s+to|let'?s)\b/i;
+
+/**
+ * Detect prose responses that indicate the model should have emitted a tool call
+ * but did not: a refusal/claimed limitation, or a declared/truncated intent to
+ * act. Used to gate a bounded re-prompt so agent clients (Claude Code) receive a
+ * tool_use instead of a text end_turn when the model narrates its intent.
+ */
+function looksLikeToolIntentWithoutCall(text) {
+    const s = String(text || '');
+    if (!s) return false;
+
+    // Refusal / claimed limitation — a tool almost certainly could have helped.
+    if (/\b(?:I(?:'m| am)\s+(?:sorry|afraid|unable|not able)|as an AI|I(?:'m| am) an AI|I(?:'m| am) a (?:language model|large language))\b/i.test(s)) return true;
+    if (/\bI\s+(?:can'?t|cannot|can not|don'?t|do not)\s+(?:access|have\s+access|have\s+the\s+ability|have\s+a\s+real-time|have\s+real-time)\b/i.test(s)) return true;
+    if (/\bI\s+(?:can'?t|cannot|can not|don'?t|do not|am\s+unable\s+to)\s+(?:check|look\s+up|look|search|find|get|fetch|retrieve|read|open|inspect|run|execute|perform|write|create|make|edit|update|delete|remove|list|show|view|scan|test|install|generate|query|connect|ping|verify|validate|compute|calculate|analyze)\b/i.test(s)) return true;
+
+    // Declared intent to act: "I'll / I will / Let me / I'm going to / I need to / ..."
+    // followed (within a few words, so "Let me try to install ..." still matches)
+    // by an action verb. The narrow first-word check missed "try", "attempt", etc.
+    if (TOOL_INTENT_PHRASE_RE.test(s)) {
+        const intent = s.match(new RegExp(`${TOOL_INTENT_PHRASE_RE.source}([^.!?]{0,50})`, 'i'));
+        const after = (intent && intent[1]) || '';
+        const words = after.match(/[A-Za-z][A-Za-z0-9]*/g) || [];
+        for (const w of words.slice(0, 4)) {
+            if (TOOL_INTENT_ACTION_VERBS.has(w.toLowerCase())) return true;
+        }
+        // Truncated/aborted action: an intent phrase whose sentence ends with a
+        // colon or ellipsis, e.g. "...Let me try installing the dependencies in this environment:".
+        if (/[:…]|\.\.\.\s*$/.test(after)) return true;
+    }
+
+    return false;
 }
 
 function parseToolCall(text) {
@@ -1691,6 +1760,25 @@ function isContextTooLongError(error) {
     return /(?:content|prompt|context).{0,40}(?:too\s+long|too\s+large|length|limit|maximum)|maximum.{0,30}(?:context|token)|too\s+many\s+tokens|содержани[ея]\s+слишком\s+длин|контекст.{0,30}(?:длин|лимит)|内容.{0,12}(?:过长|太长)|上下文.{0,12}(?:过长|超出)/i.test(message);
 }
 
+// DeepSeek surfaces web rate limits as a 200 SSE `error` event (not an HTTP 429),
+// e.g. "Слишком частые сообщения. Повторите попытку позже." / "Too frequent
+// messages. Try again later.". Detect these so they can be retried/backed off
+// rather than silently dropped as a hard failure.
+function isRateLimitModelError(error) {
+    const message = typeof error === 'string'
+        ? error
+        : `${error?.content || ''} ${error?.message || ''} ${error?.finish_reason || ''} ${error?.type || ''}`;
+    return /(?:too\s+(?:many|frequent|often)|частые|часто|слишком\s+част|повторите\s+попытку|try\s+again\s+later|rate\s*limit|throttl|429)/i.test(message);
+}
+
+// Transient backend hiccups that are safe to retry a bounded number of times.
+function isTransientModelError(error) {
+    const message = typeof error === 'string'
+        ? error
+        : `${error?.content || ''} ${error?.message || ''} ${error?.finish_reason || ''} ${error?.type || ''}`;
+    return /(?:временно\s+недоступ|temporar(?:y|ily)\s+(?:unavailable|disabled)|backend\s*err|service\s+(?:busy|unavailable)|overload|network\s*error|попробуйте\s+ещё\s+раз|try\s+again)/i.test(message);
+}
+
 function normalizeRetryResponse(result) {
     return {
         content: result?.content ? sanitizeContent(result.content) : '',
@@ -1702,6 +1790,7 @@ function normalizeRetryResponse(result) {
 
 function classifyRecoveryFailure(modelError, timedOut = false) {
     if (isContextTooLongError(modelError)) return { status: 400, type: 'context_length_exceeded' };
+    if (isRateLimitModelError(modelError)) return { status: 429, type: 'rate_limit_error', retryAfter: 30 };
     if (timedOut) return { status: 504, type: 'request_timeout' };
     return { status: 502, type: modelError?.type || 'empty_response' };
 }
@@ -1710,6 +1799,58 @@ function isTimeoutError(error) {
     const name = String(error?.name || '');
     const message = String(error?.message || '');
     return name === 'TimeoutError' || name === 'AbortError' || /(?:timed?\s*out|timeout)/i.test(message);
+}
+
+// Detect a degenerate agent loop: the exact same tool call (identical name AND
+// arguments) executed 3+ times in a row. DeepSeek occasionally fixates on one
+// tool — e.g. repeatedly loading a skill — and repeats it across turns. We can't
+// stop the model mid-loop, but we can inject a warning into the next prompt.
+function findRepeatedToolCallLoop(messages) {
+    const calls = [];
+    for (const msg of (messages || [])) {
+        if (msg && msg.role === 'assistant' && Array.isArray(msg.tool_calls)) {
+            for (const tc of msg.tool_calls) {
+                if (!tc || !tc.function) continue;
+                calls.push({ name: tc.function.name, args: tc.function.arguments });
+            }
+        }
+    }
+    if (calls.length < 3) return null;
+    const last = calls[calls.length - 1];
+    if (!last.name) return null;
+    let count = 0;
+    for (let i = calls.length - 1; i >= 0; i--) {
+        if (calls[i].name === last.name && calls[i].args === last.args) count++;
+        else break;
+    }
+    return count >= 3 ? { name: last.name, args: last.args, count } : null;
+}
+
+// Patterns that indicate a tool execution FAILED (not just empty/success output).
+const TOOL_FAILURE_PATTERNS = /(?:error while loading|error:|failed to|failed:|command failed|exited with code|no such file|not found|cannot open|can'?t open|could not (?:launch|open|find|start)|couldn'?t (?:launch|open|find|start)|unable to (?:launch|open|find|start|install)|permission denied|not installed|is not (?:installed|available)|exception|traceback|stack trace|SyntaxError|ReferenceError|TypeError)/i;
+
+// Check whether the MOST RECENT tool result in the conversation was a failure.
+// When a tool errors (e.g. Playwright can't launch), DeepSeek tends to stop and
+// hand control back to the user instead of retrying or completing what it can.
+// This drives a reminder that keeps the agent working.
+function findLastToolFailure(messages) {
+    const msgs = messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const msg = msgs[i];
+        if (!msg) continue;
+        if (msg.role === 'tool') {
+            const c = String(msg.content || '');
+            return TOOL_FAILURE_PATTERNS.test(c) ? c.slice(0, 200) : null;
+        }
+        if (msg.role === 'user' && Array.isArray(msg.content)) {
+            const parts = msg.content.filter(p => p && p.type === 'tool_result');
+            if (parts.length > 0) {
+                const c = String(parts[parts.length - 1].content || '');
+                return TOOL_FAILURE_PATTERNS.test(c) ? c.slice(0, 200) : null;
+            }
+        }
+    }
+    return null;
 }
 
 function formatMessages(messages, tools) {
@@ -1745,7 +1886,24 @@ function formatMessages(messages, tools) {
             conversation += `[Tool Result]\n${toolContent}\n\n`;
         }
     }
-    // The last user message + full conversation context
+    // The last user message + full conversation context. Keep a fresh tool
+    // reminder at the tail so long sessions don't forget to emit tool calls.
+    if (tools && tools.length > 0) {
+        conversation += TOOL_TAIL_REMINDER;
+    }
+    // If the most recent tool call FAILED, the model must keep working instead of
+    // stopping and handing control back to the user mid-task.
+    const toolFailure = findLastToolFailure(messages);
+    if (toolFailure) {
+        conversation += `\n\n[TOOL FAILURE] The most recent tool call failed with: "${toolFailure}". Do NOT stop and return control to the user. Continue the task: retry with a fix, try an alternative tool or approach, or complete the parts you can — then report the actual outcome.`;
+    }
+    // Break degenerate tool loops: if the same call was repeated 3+ times in a
+    // row, the model must see the warning LAST, after the generic tool reminder,
+    // so it overrides the "emit a tool call" instinct for this turn.
+    const toolLoop = findRepeatedToolCallLoop(messages);
+    if (toolLoop) {
+        conversation += `\n\n[LOOP WARNING] You have already called ${toolLoop.name} ${toolLoop.count} times in a row with identical arguments, and every call was executed with its result returned. Do NOT call ${toolLoop.name} again. Use the results you already have to continue the task, or answer the user directly.`;
+    }
     return { prompt: conversation.trim(), systemPrompt: systemPrompt.trim() };
 }
 
@@ -2105,7 +2263,11 @@ const server = http.createServer(async (req, res) => {
                 if (clientGone) { console.log(`${agentTag} client disconnected; abandoning empty-retry loop`); return; }
                 if (deadlineHit()) { console.log(`${agentTag} request deadline hit; stopping empty-retry loop`); break; }
                 const contextTooLong = isContextTooLongError(modelError);
-                if (modelError && !contextTooLong) break;
+                const rateLimited = isRateLimitModelError(modelError);
+                const transient = isTransientModelError(modelError);
+                // Give up immediately only on hard (non-retryable) model errors.
+                // Transient backend hiccups and web rate limits deserve bounded retries.
+                if (modelError && !contextTooLong && !rateLimited && !transient) break;
                 if (retryAttempt >= MAX_EMPTY_RETRIES) break;
                 retryAttempt++;
 
@@ -2119,11 +2281,13 @@ const server = http.createServer(async (req, res) => {
                     promptCompacted = true;
                     markContextCompacted(res);
                 }
-                const reason = contextTooLong ? 'context-too-long response' : 'empty response';
+                const reason = contextTooLong ? 'context-too-long response'
+                    : (rateLimited ? 'rate-limit model error' : (transient ? 'transient model error' : 'empty response'));
                 console.log(`${agentTag} ${reason} (msg#${session.messageCount}, retry ${retryAttempt}/${MAX_EMPTY_RETRIES}, prompt=${retryPrompt.length} chars). Resetting session...`);
                 resetRemoteSession(session);
-                // Brief delay before retry to let DeepSeek breathe
-                await new Promise(r => setTimeout(r, Math.min(500 * retryAttempt, 1500)));
+                // Back off before retrying; rate limits need a longer pause.
+                const retryDelayMs = rateLimited ? Math.min(2000 * retryAttempt, 6000) : Math.min(500 * retryAttempt, 1500);
+                await new Promise(r => setTimeout(r, retryDelayMs));
                 const { resp: retryResp } = await askDeepSeekStream(retryPrompt, agentId, requestedModel);
                 const retryResult = await readDeepSeekResponse(retryResp.body);
                 const retryState = normalizeRetryResponse(retryResult);
@@ -2149,7 +2313,9 @@ const server = http.createServer(async (req, res) => {
                         ? 'DeepSeek request deadline reached while recovering an empty response'
                         : `DeepSeek returned empty content after ${retryAttempt} retr${retryAttempt === 1 ? 'y' : 'ies'}`);
                 console.log(`${agentTag} ${errorType} after ${retryAttempt} retr${retryAttempt === 1 ? 'y' : 'ies'}. Giving up.`);
-                res.writeHead(failureClass.status, { 'Content-Type': 'application/json' });
+                const failureHeaders = { 'Content-Type': 'application/json' };
+                if (failureClass.status === 429 && failureClass.retryAfter) failureHeaders['Retry-After'] = String(failureClass.retryAfter);
+                res.writeHead(failureClass.status, failureHeaders);
                 res.end(JSON.stringify({
                     error: {
                         message: errorMessage,
@@ -2266,11 +2432,53 @@ const server = http.createServer(async (req, res) => {
                 } }));
                 return;
             }
+
+            // Tool-compliance fallback: tools were offered, no tool call was parsed,
+            // and the model answered in prose that reads like a refusal or a declared
+            // intent to act. Re-ask (bounded attempts) for the actual tool call so
+            // Claude Code gets a tool_use block instead of a text end_turn the user
+            // has to nudge. Long sessions are where this matters most: the model is
+            // more likely to narrate when context is deep.
+            if (allowedToolNames.size > 0 && !toolCall
+                && !looksLikeToolCallMarkup(fullContent)
+                && looksLikeToolIntentWithoutCall(fullContent)
+                && !clientGone && !deadlineHit()) {
+                console.log(`${agentTag} Model answered in prose instead of requesting a tool (${fullContent.length} chars). Re-prompting for tool compliance...`);
+                const narrationExcerpt = fullContent.length > 400
+                    ? fullContent.substring(0, 400) + '…'
+                    : fullContent;
+                const COMPLIANCE_ATTEMPTS = 2;
+                for (let attempt = 0; attempt < COMPLIANCE_ATTEMPTS && !toolCall && !clientGone && !deadlineHit(); attempt++) {
+                    resetRemoteSession(session);
+                    await new Promise(r => setTimeout(r, Math.min(500 * (attempt + 1), 1500)));
+                    const instruction = attempt === 0
+                        ? `[TOOL COMPLIANCE] You answered in plain text, but a tool is available for this request. Your previous answer was: "${narrationExcerpt}". That is not a tool call. If a tool should be used, output ONLY the tool call in strict JSON: {"tool_call":{"name":"<function>","arguments":{...}}}. If no tool is genuinely needed, reply with exactly NO_TOOL_NEEDED.`
+                        : '[TOOL COMPLIANCE — FINAL] A tool is available for the user\'s latest request. Stop explaining. Output ONLY the strict JSON tool call now: {"tool_call":{"name":"<function>","arguments":{...}}}. Do not add any text.';
+                    const toolCompliancePrompt = appendPromptInstruction(freshPromptBuild.prompt, instruction);
+                    const { resp: toolResp } = await askDeepSeekStream(toolCompliancePrompt, agentId, requestedModel);
+                    const toolResult = await readDeepSeekResponse(toolResp.body);
+                    const toolContent = toolResult && toolResult.content ? sanitizeContent(toolResult.content) : '';
+                    if (toolContent && toolContent.trim()) {
+                        const toolTc = parseToolCall(toolContent);
+                        if (toolTc && allowedToolNames.has(toolTc.name)) {
+                            console.log(`${agentTag} Tool-compliance re-prompt succeeded (attempt ${attempt + 1}): ${toolTc.name}`);
+                            fullContent = toolContent;
+                            reasoningContent = toolResult.reasoningContent ? sanitizeContent(toolResult.reasoningContent) : '';
+                            toolCall = toolTc;
+                        } else if (/^NO_TOOL_NEEDED\b/i.test(toolContent.trim())) {
+                            console.log(`${agentTag} Model confirmed no tool needed; returning original text.`);
+                            break;
+                        } else {
+                            console.log(`${agentTag} Tool-compliance re-prompt attempt ${attempt + 1} did not yield a tool call.`);
+                        }
+                    }
+                }
+            }
             
-            // Check if any tool results in the current conversation contained a screenshot path.
-            // If so, and the response doesn't already have MEDIA:, inject it so the gateway
-            // delivers the file to Telegram.
-            if (!fullContent.includes('MEDIA:')) {
+            // Telegram delivery helper: when DEEPSEEK_INJECT_MEDIA=1, append
+            // MEDIA:<path> lines for screenshot paths found in tool results. OFF by
+            // default so Claude Code and other clients never see MEDIA tags.
+            if (INJECT_MEDIA_PATHS && !fullContent.includes('MEDIA:')) {
                 const screenshotPaths = extractScreenshotPaths(messages);
                 if (screenshotPaths.length > 0) {
                     fullContent += '\n\n' + screenshotPaths.join('\n');
@@ -2341,11 +2549,11 @@ async function runAuthScript() {
 
 function printStatus() {
     console.log(`\n${formatWatermark()}`);
-    console.log(`Auth: ${hasAuthConfig() ? '✅ OK' : '❌ не найден deepseek-auth.json'}`);
+    console.log(`Auth: ${hasAuthConfig() ? '✅ OK' : '❌ deepseek-auth.json not found'}`);
     console.log(`Auth source: ${process.env.DEEPSEEK_AUTH_DIR || DS_CONFIG_PATH}`);
-    console.log(`Аккаунты: ${accounts.length ? accounts.map(a => `${a.id}${a.cooldownUntil > Date.now() ? ' (cooldown)' : ''}`).join(', ') : 'нет'}`);
-    console.log(`Рабочие модели: ${SUPPORTED_MODEL_IDS.join(', ')}`);
-    console.log('Нерабочие/скрытые aliases: ' + Object.keys(MODEL_CONFIGS).filter(id => !MODEL_CONFIGS[id].supported).join(', '));
+    console.log(`Accounts: ${accounts.length ? accounts.map(a => `${a.id}${a.cooldownUntil > Date.now() ? ' (cooldown)' : ''}`).join(', ') : 'none'}`);
+    console.log(`Working models: ${SUPPORTED_MODEL_IDS.join(', ')}`);
+    console.log('Unsupported/hidden aliases: ' + Object.keys(MODEL_CONFIGS).filter(id => !MODEL_CONFIGS[id].supported).join(', '));
     console.log('Capabilities: GET /v1/model-capabilities');
 }
 
@@ -2356,14 +2564,14 @@ async function showStartupMenu() {
     }
     while (true) {
         printStatus();
-        console.log('\n=== Меню ===');
+        console.log('\n=== Menu ===');
         console.log(`ForgetMeAI: ${FORGETMEAI_WATERMARK}`);
-        console.log('1 - Авторизоваться / обновить DeepSeek login');
-        console.log('2 - Импортировать auth-файл / cookies');
-        console.log('3 - Показать модели и статусы');
-        console.log('4 - Запустить прокси (по умолчанию)');
-        console.log('5 - Выход');
-        let choice = await prompt('Ваш выбор (Enter = 4): ');
+        console.log('1 - Log in / refresh DeepSeek login');
+        console.log('2 - Import auth file / cookies');
+        console.log('3 - Show models and statuses');
+        console.log('4 - Start proxy (default)');
+        console.log('5 - Exit');
+        let choice = await prompt('Your choice (Enter = 4): ');
         if (!choice) choice = '4';
         if (choice === '1') {
             await runAuthScript();
@@ -2372,10 +2580,10 @@ async function showStartupMenu() {
             loadDeepSeekConfig({ fatal: false });
         } else if (choice === '3') {
             console.log(JSON.stringify(ALL_MODEL_CAPABILITIES, null, 2));
-            await prompt('\nНажмите Enter, чтобы вернуться в меню...');
+            await prompt('\nPress Enter to return to the menu...');
         } else if (choice === '4') {
             if (!hasAuthConfig()) {
-                console.log('Нужен deepseek-auth.json. Запустите пункт 1 или 2.');
+                console.log('deepseek-auth.json is required. Run option 1 or 2.');
                 continue;
             }
             return true;
@@ -2439,9 +2647,14 @@ module.exports = {
         applyResponsePatchOperations,
         compactToolSchema,
         formatToolDefinitions,
+        findRepeatedToolCallLoop,
+        findLastToolFailure,
+        extractScreenshotPaths,
+        INJECT_MEDIA_PATHS,
         parseToolCall,
         parseDsmlToolCall,
         looksLikeToolCallMarkup,
+        looksLikeToolIntentWithoutCall,
         truncatePromptMiddle,
         hasExplicitConversationHistory,
         buildRecoveryHistoryPrefix,
@@ -2449,6 +2662,8 @@ module.exports = {
         buildRetryPrompt,
         isContinuationRecoverySafe,
         isContextTooLongError,
+        isRateLimitModelError,
+        isTransientModelError,
         normalizeRetryResponse,
         classifyRecoveryFailure,
         isTimeoutError,

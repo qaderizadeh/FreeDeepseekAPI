@@ -74,18 +74,18 @@ Usage:
   DEEPSEEK_TOKEN="<DeepSeek token>" npm run auth:import -- --input ./cookies.json
 
 Options:
-  --input, -i   Source JSON: готовый deepseek-auth.json или browser cookie export
+  --input, -i   Source JSON: an existing deepseek-auth.json or browser cookie export
   --output, -o  Target auth path (default: ${DEFAULT_OUT})
 
 Security:
-  Для cookies.json передавайте token через DEEPSEEK_TOKEN, не через CLI argument,
-  чтобы не светить его в shell history/process list.
+  For cookies.json, pass the token via DEEPSEEK_TOKEN, not as a CLI argument,
+  so it never leaks into shell history / process lists.
 
 VPS flow:
-  1) На домашнем ПК: npm run auth
-  2) Скопируй deepseek-auth.json на VPS
-  3) На VPS: npm run auth:import -- --input ./deepseek-auth.json
-  4) Запуск: NON_INTERACTIVE=1 npm start`);
+  1) On a home machine: npm run auth
+  2) Copy deepseek-auth.json to the VPS
+  3) On the VPS: npm run auth:import -- --input ./deepseek-auth.json
+  4) Run: NON_INTERACTIVE=1 npm start`);
 }
 async function main(argv = process.argv.slice(2)) {
   const tokenArg = argValue(argv, '--token');
@@ -103,7 +103,7 @@ async function main(argv = process.argv.slice(2)) {
   const errors = validateAuth(auth);
   if (errors.length) {
     console.error(`[auth:import] Invalid auth import: ${errors.join(', ')}`);
-    console.error('[auth:import] Если импортируешь browser cookies, передай token через DEEPSEEK_TOKEN=...');
+    console.error('[auth:import] If you are importing browser cookies, pass the token via DEEPSEEK_TOKEN=...');
     return 2;
   }
   secureWriteJson(outputPath, auth);

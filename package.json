@@ -1,7 +1,7 @@
 {
   "name": "free-deepseek-api",
   "version": "0.1.0",
-  "description": "OpenAI-compatible local API proxy for DeepSeek Web chat",
+  "description": "Free DeepSeek Web Chat as a local OpenAI/Anthropic/Responses-compatible API proxy with tool calling, streaming, and agent session support",
   "main": "server.js",
   "bin": {
     "free-deepseek-api": "./server.js",
@@ -30,6 +30,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/ForgetMeAI/FreeDeepseekAPI.git"
+    "url": "https://github.com/qaderizadeh/FreeDeepseekAPI.git"
   }
 }

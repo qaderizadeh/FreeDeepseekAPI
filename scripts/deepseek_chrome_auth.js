@@ -453,13 +453,13 @@ async function main() {
     await cdp.send('Network.enable');
 
     console.log(
-        '\n[auth] Chrome открыт. Войди в DeepSeek в ЭТОМ отдельном окне.',
+        '\n[auth] Chrome is open. Sign in to DeepSeek in THIS separate window.',
     );
     console.log(
-        '[auth] После логина отправь в DeepSeek короткое сообщение, например: ok',
+        '[auth] After signing in, send DeepSeek a short message, e.g.: ok',
     );
     await ask(
-        '[auth] Когда залогинился и отправил тестовое сообщение — нажми ENTER здесь: ',
+        '[auth] When you have signed in and sent a test message, press ENTER here: ',
     );
 
     let auth = null;

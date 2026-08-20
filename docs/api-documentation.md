@@ -2,43 +2,43 @@
 
 ## Overview
 
-This project reverse-engineers the **DeepSeek Web chat API** (`chat.deepseek.com`) to expose it as OpenAI/Anthropic-compatible local API endpoints. It allows compatible clients (Hermes agents, Claude Code, OpenAI SDK/Responses-style clients, custom scripts, etc.) to use DeepSeek's free web model as if it were a paid API — including tool calling, streaming, reasoning output, and multi-session support.
+This project reverse-engineers the **DeepSeek Web chat API** (`chat.deepseek.com`) and exposes it as OpenAI-, Anthropic-, and Responses-compatible local API endpoints. Compatible clients (Claude Code, Hermes agents, OpenAI SDK/Responses-style clients, Open WebUI, LiteLLM, custom scripts) can use DeepSeek's free web model as if it were a paid API — including tool calling, streaming, reasoning output, and multi-session support.
 
-**Server:** `host2.onldigital.com` (161.97.175.214)  
-**Proxy:** Node.js HTTP server on port 9654  
-**Model exposed:** `deepseek-web-v3` (DeepSeek V3 via web)
+**Server:** local Node.js HTTP server (`server.js`) on port **9655** (configurable via `PORT`)
+**Transport:** zero npm dependencies, Node.js 18+
+**Auth:** a logged-in DeepSeek Web account (browser session) stored in `deepseek-auth.json`
 
 ---
 
 ## 1. Architecture
 
 ```
-┌──────────────┐     POST /v1/chat/completions     ┌──────────────────┐
-│              │ ──────────────────────────────►    │                  │
-│   Hermes     │    {messages, tools, user,         │  DeepSeek Proxy  │
-│   Agent      │     stream}                        │  (port 9654)     │
-│   (Client)   │ ◄──────────────────────────────    │                  │
-│              │    {choices[].message.content      │  Node.js HTTP    │
-└──────────────┘     or tool_calls}                 │  Server          │
-                                                    │                  │
-                                                     └────────┬─────────┘
-                                                              │
-                                    ┌─────────────────────────┼──────────────┐
-                                    │                         │              │
-                                    ▼                         ▼              ▼
-                          ┌──────────────────┐    ┌──────────────────┐
-                          │  PoW Challenge   │    │  Chat Completion │
-                          │  /api/v0/chat/   │    │  /api/v0/chat/   │
-                          │  create_pow_     │    │  completion      │
-                          │  challenge       │    │                  │
-                          └──────────────────┘    └──────────────────┘
+┌──────────────┐   POST /v1/chat/completions    ┌──────────────────┐
+│              │  POST /v1/messages             │                  │
+│  Client      │  POST /v1/responses            │  FreeDeepseekAPI │
+│  (Claude Code│ ─────────────────────────────► │  proxy           │
+│   / SDK /    │   {messages, tools, stream}    │  (port 9655)     │
+│   Open WebUI)│ ◄───────────────────────────── │  Node.js HTTP    │
+│              │   {choices[] / content blocks /│  server.js       │
+└──────────────┘    output}                     │                  │
+                                                └────────┬─────────┘
+                                                         │
+                              ┌──────────────────────────┼──────────────────┐
+                              │                          │                  │
+                              ▼                          ▼                  ▼
+                   ┌────────────────────┐     ┌──────────────────┐
+                   │  PoW Challenge     │     │  Chat Completion │
+                   │  /api/v0/chat/     │     │  /api/v0/chat/   │
+                   │  create_pow_       │     │  completion      │
+                   │  challenge         │     │  (SSE)           │
+                   └────────────────────┘     └──────────────────┘
                                                          │
                                                          ▼
                                                ┌──────────────────┐
                                                │  DeepSeek Web    │
                                                │  chat.deepseek   │
                                                │  .com            │
-                                               │  (Free V3 model) │
+                                               │  (free model)    │
                                                └──────────────────┘
 ```
 
@@ -46,7 +46,7 @@ This project reverse-engineers the **DeepSeek Web chat API** (`chat.deepseek.com
 
 ## 2. DeepSeek Web API Endpoints (Reverse-Engineered)
 
-These are the internal endpoints the proxy calls. **Not official** — obtained by reverse-engineering the DeepSeek web app's network traffic.
+These are the internal endpoints the proxy calls. **Not official** — obtained by reverse-engineering the DeepSeek web app's network traffic. The proxy keeps this layer entirely internal; clients only ever see the local HTTP API.
 
 ### 2.1 Create PoW Challenge
 
@@ -113,8 +113,8 @@ Headers:
 Body:
 {
   "chat_session_id": "uuid",          ← from session/create
-  "parent_message_id": <int|null>,    ← for threading (null = first message)
-  "model_type": "default",
+  "parent_message_id": <int|null>,    ← threading (null = first message)
+  "model_type": "default" | "expert",
   "prompt": "<user message text>",
   "ref_file_ids": [],
   "thinking_enabled": false,
@@ -136,11 +136,11 @@ data: {"p": "response/done"}
 - `parent_message_id` is an **integer**, NOT a string — tracks the conversation tree
 - On first call, `parent_message_id` is `null`
 - The first SSE event (metadata) contains the first characters of content; subsequent `response/content` events append more
-- On session reuse, the first 2 characters ("TO") arrive in the metadata content, the rest in content events
+- On session reuse, the first 2 characters arrive in the metadata content, the rest in content events
 
 ### 2.4 Proof-of-Work (SHA3 Wasm)
 
-Each API call requires solving a PoW challenge using a WASM module:
+Each API call requires solving a PoW challenge using a WASM module (`lib/pow.js`):
 
 ```
 WASM URL: https://fe-static.deepseek.com/chat/static/sha3_wasm_bg.<hash>.wasm
@@ -150,19 +150,11 @@ Input: challenge bytes + prefix (salt + "_" + expire_at + "_" + challenge)
 Output: answer (integer via Float64 view at stack pointer + 8)
 ```
 
-Steps:
-1. Fetch the WASM binary
-2. Instantiate with `{ wbg: {} }` imports
-3. Encode challenge bytes and prefix bytes
-4. Allocate memory, copy data
-5. Call `wasm_solve()` — returns answer on success or 0 on failure
-6. Pack `{algorithm, challenge, salt, answer, signature, target_path}` into base64
+The solver compiles the WASM module **once** and caches it per URL; each solve spins up a fresh instance with clean linear memory. The WASM fetch has a hard timeout so a stalled CDN can never hang a request.
 
 ---
 
 ## 3. Proxy Endpoints
-
-The proxy exposes OpenAI-compatible endpoints:
 
 ### 3.1 Health Check
 
@@ -173,8 +165,11 @@ GET /
 Response:
 {
   "status": "ok",
-  "model": "deepseek-web-v3",
-  "agents": <int>        ← number of active agent sessions
+  "version": "<semver>",
+  "config_ready": true,
+  "accounts": <int>,        ← number of configured auth accounts
+  "models": [<supported aliases>],
+  ...
 }
 ```
 
@@ -186,79 +181,60 @@ GET /v1/models
 Response:
 {
   "data": [
-    {
-      "id": "deepseek-web-v3",
-      "object": "model",
-      "created": <timestamp>,
-      "owned_by": "deepseek-web"
-    }
+    { "id": "deepseek-chat", "object": "model", "created": <timestamp>, "owned_by": "deepseek-web" },
+    { "id": "deepseek-reasoner", ... },
+    { "id": "deepseek-v4-pro", ... },
+    ...
   ]
 }
 ```
 
-### 3.3 Chat Completions — Primary API
+Only aliases verified to work through the proxy are listed. `GET /v1/model-capabilities` returns the full alias → web-mode mapping, capabilities (reasoning/search), and the real upstream model name.
+
+### 3.3 Chat Completions — OpenAI-Compatible
 
 ```
 POST /v1/chat/completions
 
 Headers:
   Content-Type: application/json
-  Authorization: Bearer <any>    ← optional, ignored (sent to DeepSeek web)
-  Access-Control-Allow-Origin: * (CORS enabled)
+  Authorization: Bearer <proxy api key if set>    ← optional unless PROXY_API_KEY is configured
+  x-agent-session: <agent id>                      ← optional session isolation
 
 Body (OpenAI-compatible):
 {
-  "messages": [
-    {"role": "system", "content": "..."},   ← system prompt
-    {"role": "user", "content": "..."}      ← user prompt (last one used)
-  ],
-  "tools": [                                 ← optional, for tool calling
-    {
-      "type": "function",
-      "function": {
-        "name": "terminal",
-        "description": "...",
-        "parameters": { ... }
-      }
-    }
-  ],
-  "stream": true|false,                      ← SSE streaming or JSON response
-  "user": "agent-id"                         ← optional, for multi-agent session isolation
+  "model": "deepseek-chat",
+  "messages": [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}],
+  "tools": [ { "type": "function", "function": { "name": "...", "description": "...", "parameters": {...} } } ],
+  "stream": true|false,
+  "user": "agent-id"                               ← optional session key
 }
 
-Response (non-stream, stream=false):
+Response (non-stream):
 {
   "id": "ds-<timestamp>",
   "object": "chat.completion",
   "created": <unix_ts>,
-  "model": "deepseek-web-v3",
-  "choices": [
-    {
-      "index": 0,
-      "message": {
-        "role": "assistant",
-        "content": "..." | null,                 ← null for tool calls
-        "reasoning_content": "..." | undefined,  ← present for reasoning models when DeepSeek returns THINK fragments
-        "tool_calls": [...] | undefined          ← present for tool calls
-      },
-      "finish_reason": "stop" | "tool_calls"
-    }
-  ],
+  "model": "deepseek-chat",
+  "choices": [{
+    "index": 0,
+    "message": {
+      "role": "assistant",
+      "content": "..." | null,                    ← null for tool calls
+      "reasoning_content": "..." | undefined,     ← reasoning models
+      "tool_calls": [...] | undefined             ← tool calls
+    },
+    "finish_reason": "stop" | "tool_calls"
+  }],
   "usage": {
     "prompt_tokens": <int>,
     "completion_tokens": <int>,
     "total_tokens": <int>,
-    "completion_tokens_details": {
-      "reasoning_tokens": <int>                 ← approximate, estimated from reasoning_content length
-    }
+    "completion_tokens_details": { "reasoning_tokens": <int> }   ← approximate
   }
 }
 
-Response (stream, stream=true):
-  data: {"id":"...","object":"chat.completion.chunk","choices":[{"delta":{"reasoning_content":"reasoning chunk"}}]}
-  data: {"id":"...","object":"chat.completion.chunk","choices":[{"delta":{"content":"chunk"}}]}
-  data: {"id":"...","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"stop"}]}
-  data: [DONE]
+Response (stream): OpenAI SSE chunks, ending with data: [DONE]
 ```
 
 ### 3.4 Anthropic Messages Shim — Claude Code / Anthropic SDK
@@ -272,15 +248,9 @@ Request:
   "max_tokens": 1024,
   "system": "optional system prompt",
   "messages": [{"role":"user","content":"Hello"}],
-  "tools": [
-    {
-      "name": "get_time",
-      "description": "Get current time",
-      "input_schema": {"type":"object","properties":{"timezone":{"type":"string"}}}
-    }
-  ],
+  "tools": [ { "name": "get_time", "description": "...", "input_schema": {...} } ],
   "stream": true|false,
-  "metadata": {"user_id":"agent-session-id"}
+  "metadata": {"user_id": "agent-session-id"}
 }
 
 Non-stream response uses Anthropic content blocks:
@@ -310,6 +280,8 @@ export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
 claude --model deepseek-chat
 ```
 
+> **Trap:** send Anthropic-format tools (`name` + `input_schema`) to this endpoint. OpenAI-format `tools` are filtered out by `normalizeAnthropicTools`, and the model never sees them.
+
 ### 3.5 OpenAI Responses API Shim
 
 ```
@@ -320,7 +292,7 @@ Request:
   "model": "deepseek-chat",
   "input": "Hello" | [{"role":"user","content":"Hello"}],
   "instructions": "optional system prompt",
-  "tools": [{"type":"function","name":"get_time","parameters":{...}}],
+  "tools": [{"type":"function","name":"...","parameters":{...}}],
   "stream": true|false
 }
 
@@ -339,7 +311,7 @@ Response:
   }
 }
 
-Streaming response emits Responses-style events such as:
+Streaming response emits Responses-style events:
   event: response.created
   event: response.output_item.added
   event: response.output_text.delta
@@ -355,15 +327,30 @@ The proxy accepts these tool schemas:
 - Anthropic Messages: `tools: [{name, description, input_schema}]`
 - Responses API: `tools: [{type:"function", name, description, parameters}]`
 
-DeepSeek Web does not expose native OpenAI tool calls, so the proxy prompt-emulates them. The parser accepts:
+DeepSeek Web does not expose native tool calls, so the proxy **prompt-emulates** them:
 
-- strict JSON: `{"tool_call":{"name":"tool","arguments":{...}}}`
-- legacy format: `TOOL_CALL: tool\narguments: {...}`
-- fenced JSON blocks with an explicit `tool_call`, `tool_calls`, or `function_call` envelope
-- XML-ish `<tool_call>{...}</tool_call>` wrappers
-- DeepSeek DSML (`<｜DSML｜tool_calls>...`) and the doubled-bar Web variant
+1. Tool definitions are formatted into the system prompt (`formatToolDefinitions`) with a strict-JSON envelope, a few-shot example, anti-refusal clauses, and an explicit "emit a tool call, never say you cannot" instruction.
+2. A compact `[REMINDER]` is appended to the end of every tool-bearing turn (`TOOL_TAIL_REMINDER`) so compliance survives long agent sessions.
+3. `parseToolCall()` extracts the model's tool request. Supported formats:
+   - strict JSON: `{"tool_call":{"name":"tool","arguments":{...}}}`
+   - legacy format: `TOOL_CALL: tool` + `arguments: {...}`
+   - fenced JSON blocks with an explicit `tool_call`, `tool_calls`, or `function_call` envelope
+   - XML-ish `<tool_call>{...}</tool_call>` wrappers
+   - DeepSeek DSML (`<｜DSML｜tool_calls>...`) and the doubled-bar Web variant
+4. A parsed call becomes `finish_reason: "tool_calls"` / Anthropic `stop_reason: "tool_use"` with the reasoning content stripped (some clients treat any text payload as a final answer and stop their tool loop).
 
-### 3.7 List Active Sessions
+### 3.7 Agent-Reliability Guards
+
+DeepSeek frequently *narrates* intent instead of emitting tool markup. If it did so silently, agent clients would print the prose and hand control back to the user — the classic "agent says it will do X, then stops" failure. The proxy guards against this:
+
+- **Narration/refusal fallback** — when tools were offered but `parseToolCall()` finds nothing and `looksLikeToolIntentWithoutCall()` detects declared intent ("I'll/I will/Let me/I'm going to/I'd…" + action verb), refusal ("I can't", "I don't have access", "As an AI…"), or a truncated intent (ending in `:`/`…`), the proxy re-prompts the model up to 2 times — the first attempt shows the model its own prose so it can self-correct.
+- **Tool-failure recovery** — when the most recent tool result is a failure (`error while loading shared libraries`, `cannot open`, `Failed to launch`, non-zero exit…), a `[TOOL FAILURE]` block is injected telling the model to continue working (retry with a fix, try an alternative) instead of stopping.
+- **Loop breaker** — identical repeated tool calls (same name + arguments, 3+ times) trigger a `[LOOP WARNING]` in the next prompt telling the model to stop repeating and answer directly.
+- **Malformed-markup hard fail** — markup that looks like a tool call but cannot be parsed is retried with a stricter prompt, then fails with HTTP 502 `malformed_tool_call`. It is never leaked to the client as plain text.
+
+All three helpers (`looksLikeToolIntentWithoutCall`, `findRepeatedToolCallLoop`, `isRateLimitModelError`/`isTransientModelError`) are unit-tested.
+
+### 3.8 List Active Sessions
 
 ```
 GET /v1/sessions
@@ -371,19 +358,13 @@ GET /v1/sessions
 Response:
 {
   "agents": [
-    {
-      "agent": "security-guy",
-      "session_id": "uuid",
-      "message_count": 42,
-      "history_size": 5,
-      "age_min": 23
-    }
+    { "agent": "my-agent", "session_id": "uuid", "message_count": 42, "history_size": 5, "age_min": 23 }
   ],
   "total": 1
 }
 ```
 
-### 3.8 Reset Session
+### 3.9 Reset Session
 
 ```
 POST /reset-session?agent=<agent-id>
@@ -392,7 +373,7 @@ POST /reset-session?agent=all
 Response (single):
 {
   "status": "session_reset",
-  "agent": "security-guy",
+  "agent": "my-agent",
   "history_preserved": 5,
   "history": "user msg 1 | user msg 2 | ..."
 }
@@ -406,112 +387,27 @@ Response (all):
 
 ---
 
-## 4. Multi-Agent Session Isolation
+## 4. Sessions & Multi-Agent Isolation
 
 ### 4.1 How Sessions Are Assigned
 
-Each request is assigned a session key based on the **client's remote IP**:
+Each request is assigned a session key from (in priority order): `x-agent-session` header → `session` → `user` (body) → client remote IP. Sessions are isolated: no context leakage between agents.
 
-| Source IP | Session Key | Example |
-|---|---|---|
-| `127.0.0.1` (localhost) | `security-guy` | Security Guy's own gateway |
-| `::1` or `::ffff:127.0.0.1` | `security-guy` | IPv6 localhost |
-| Any external IP | `params.user` (if set) or remote IP | Agented by `user` field or IP |
-
-**Effect:** Each agent gets its own isolated DeepSeek web session. No context leakage between agents.
-
-### 4.2 Configuring Remote Agents
-
-Remote Hermes agents should set the `user` field in their requests for named sessions:
-
-```yaml
-# In remote agent config
-model:
-  base_url: http://161.97.175.214:9654/v1
-  model: deepseek-web-v3
-```
-
-The proxy uses `user` from the request body. If not set, it falls back to the client's IP as the session key.
-
-### 4.3 Session Data Structure
+### 4.2 Session Lifecycle
 
 ```javascript
 {
   id: "uuid",                    // DeepSeek web session ID
-  parentMessageId: <int|null>,   // Last message ID for threading
-  createdAt: <timestamp>,        // Session creation time
-  messageCount: 0-100,           // Messages in this session
-  history: [                     // Last 15 exchanges for context recovery
+  parentMessageId: <int|null>,   // last message ID for threading
+  createdAt: <timestamp>,
+  messageCount: 0-100,           // messages in this session
+  history: [                     // last N exchanges for context recovery
     { user: "...", assistant: "..." }
   ]
 }
 ```
 
----
-
-## 5. Tool Calling Implementation
-
-Since DeepSeek Web API does **not** natively support function/tool calling, the proxy implements it via **text injection + parsing**.
-
-### 5.1 Flow
-
-1. **Injection:** Tool definitions are converted to text and appended to the system prompt:
-
-```
---- AVAILABLE TOOLS ---
-When you need to perform an action, respond with EXACTLY this format:
-TOOL_CALL: <function_name>
-arguments: <JSON arguments>
-
-Available functions:
-## terminal
-Execute shell commands
-Parameters: { "command": { "type": "string" } }
----
-
-IMPORTANT: When you need to use a tool, respond ONLY with:
-TOOL_CALL: <name>
-arguments: {"arg1": "val1", ...}
-```
-
-2. **Generation:** The LLM responds with text containing `TOOL_CALL:` when it wants to use a tool
-3. **Parsing:** The proxy uses a regex to match `*_CALL: name\narguments: <JSON>` patterns
-4. **JSON Extraction:** Uses a **balanced-brace parser** to extract JSON (handles nested braces and escaped strings)
-5. **Conversion:** The parsed tool call is converted to OpenAI `tool_calls` format with `finish_reason: "tool_calls"`
-6. **Execution:** The client (Hermes) receives the tool call, executes the tool, and sends the result back
-
-### 5.2 TOOL_CALL Format
-
-```
-TOOL_CALL: terminal
-arguments: {"command": "hostname -I"}
-```
-
-Or with the `TOOL` prefix variant (DeepSeek sometimes uses this):
-```
-TOOL_CALL: terminal
-arguments: {"command": "nmap -sn 10.8.0.0/24"}
-```
-
-### 5.3 Balanced-Brace Parser
-
-The parser traverses character by character tracking brace depth:
-- Skips escaped characters inside strings
-- Ignores braces inside strings
-- Returns `null` if JSON is malformed or braces don't balance
-- Works with commands containing braces like `awk '{print $1}'`
-
-### 5.4 Limitations
-
-- **Unreliable generation** — DeepSeek Web sometimes forgets the format, adds extra text, or returns malformed JSON
-- **No native tool support** — unlike the official API which has structured tool calls
-- **Session drops** — empty responses at ~17-34 messages require session reset
-
----
-
-## 6. Session Lifecycle & Auto-Recovery
-
-### 6.1 Auto-Reset Triggers
+Auto-reset triggers:
 
 | Condition | Action |
 |---|---|
@@ -519,121 +415,69 @@ The parser traverses character by character tracking brace depth:
 | Session age > 2 hours | Auto-reset (DeepSeek web session TTL) |
 | HTTP 400/404/500 response | Reset and retry once |
 | Empty content response | Compact context, reset session, retry up to `DEEPSEEK_MAX_RETRIES` (default 2) |
-| Context/content too long | Pre-compact to `DEEPSEEK_MAX_PROMPT_CHARS`, then retry with a smaller budget |
+| Context/content too long | Pre-compact to `DEEPSEEK_MAX_PROMPT_CHARS` (default 80000), then retry with a smaller budget |
+| Rate-limit / transient model error | Retry with backoff (2–6s), then fail with 429 if exhausted |
 
-### 6.2 History Buffer
-
-When a session is reset, the proxy preserves the **last 15 exchanges** (capped at 10,000 chars). It injects this recovery context only when the client did not already send multi-turn history:
-
-```
-[Previous conversation]
-User: what is my IP?
-Assistant: Your IP is 161.97.175.214
-
-User: check openvpn accounts
-Assistant: TOOL_CALL: terminal
-arguments: {"command": "cat /etc/openvpn/server.conf"}
-
-[Continue from here]
-
-<new user prompt>
-```
-
-### 6.3 Session Recovery
-
-If DeepSeek's web session expires (HTTP 400/404/500):
-1. Current session ID is cleared
-2. New session is created via `/api/v0/chat_session/create`
-3. Same PoW challenge is reused (to avoid re-solving)
-4. Request is retried with `parent_message_id: null`
-5. History buffer is injected as context
+Recovery history is injected only when the client did not already send multi-turn history.
 
 ---
 
-## 7. Configuration
+## 5. Multi-Account Pool
 
-### 7.1 Proxy Configuration (in deepseek-api-server.js)
+- New agent/session gets an available account round-robin.
+- The chosen account is **sticky** per session — never switched mid-session.
+- On `401`/`403`/`429` the account enters cooldown (`DEEPSEEK_ACCOUNT_COOLDOWN_MS`, default 10 min); a session whose sticky account is cooling down gets its DeepSeek session reset so it moves to another account.
+- `/health` reports account status without exposing file paths or names.
+- Auth files must be kept at `0600` permissions.
 
-```javascript
-const MAX_HISTORY_LENGTH = 15;    // Keep last 15 exchanges
-const MAX_HISTORY_CHARS = 10000;  // Max chars for history buffer
-const MAX_MESSAGE_DEPTH = 100;    // Auto-reset after 100 messages
-const MAX_UPSTREAM_PROMPT_CHARS = 80000; // Configurable via DEEPSEEK_MAX_PROMPT_CHARS
-const SESSION_TTL_MS = 2 * 60 * 60 * 1000;  // 2 hours
-
-const DS_CONFIG = {
-  token: "...",                     // DeepSeek auth token
-  hif_dliq: "...",                  // Custom header
-  hif_leim: "...",                  // Custom header
-  cookie: "ds_session_id=...; smidV2=...",  // Browser cookies
-  wasmUrl: "https://fe-static.deepseek.com/chat/static/sha3_wasm_bg.<hash>.wasm",
-};
-```
-
-### 7.2 Hermes Agent Configuration
-
-```yaml
-model:
-  default: deepseek-web-v3
-  provider: custom
-  base_url: http://127.0.0.1:9654/v1
-  model: deepseek-web-v3
-providers: {}
-fallback_providers: []
-```
-
-### 7.3 Environment Variables Required
-
-- **DeepSeek token** — from browser's `Authorization` header on chat.deepseek.com
-- **x-hif-dliq** — custom header from browser
-- **x-hif-leim** — custom header from browser  
-- **ds_session_id** — from browser cookie
-- **smidV2** — from browser cookie
+Sources: `DEEPSEEK_AUTH_PATH` (single file or comma-separated list) or `DEEPSEEK_AUTH_DIR` (directory of `*.json` files).
 
 ---
 
-## 8. Running the Proxy
+## 6. Configuration
 
-```bash
-# Start
-node /root/.hermes/profiles/security-guy/scripts/deepseek-api-server.js
+All variables are optional and documented in `.env.example`:
 
-# Output
-[DS-API] Server on http://0.0.0.0:9654 (multi-agent sessions enabled)
-[DS-API] POST /v1/chat/completions (stream=true|false)
-[DS-API] GET  /v1/sessions — list active agent sessions
-[DS-API] POST /reset-session?agent=<id> — reset agent's session
-[DS-API] POST /reset-session?agent=all — reset ALL sessions
-
-# Test
-curl -s http://127.0.0.1:9654/health
-curl -s http://127.0.0.1:9654/v1/models
-curl -s http://127.0.0.1:9654/v1/sessions
-
-# Chat
-curl -s http://127.0.0.1:9654/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"hello"}],"stream":false}'
-```
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `9655` | HTTP port |
+| `HOST` | `127.0.0.1` | Bind address |
+| `PROXY_API_KEY` / `PROXY_API_KEY_FILE` | — | Bearer auth for non-health endpoints |
+| `REQUIRE_PROXY_API_KEY` | `0` | Fail startup when no key source is set (used by Containerfile) |
+| `PROXY_CORS_ORIGINS` | loopback only | Extra allowed browser origins |
+| `DEEPSEEK_AUTH_PATH` | `./deepseek-auth.json` | Auth file or comma-separated list |
+| `DEEPSEEK_AUTH_DIR` | — | Directory of auth files |
+| `DEEPSEEK_ACCOUNT_COOLDOWN_MS` | `600000` | Account cooldown after 401/403/429 |
+| `DEEPSEEK_MAX_PROMPT_CHARS` | `80000` | Max prompt chars sent upstream |
+| `DEEPSEEK_MAX_RETRIES` | `2` | Fresh-session retries on empty/error responses |
+| `DEEPSEEK_INJECT_MEDIA` | `0` | Telegram `MEDIA:<path>` injection — keep OFF for agent clients |
+| `NON_INTERACTIVE` / `SKIP_ACCOUNT_MENU` | `0` | Skip the startup menu |
+| `CHROME_PATH`, `DEEPSEEK_CHROME_*` | auto | Chrome auth helper settings |
+| `DEEPSEEK_TOKEN` | — | Pre-set token for non-interactive auth import |
 
 ---
 
-## 9. Error Codes
+## 7. Error Codes
 
-| HTTP Code | Type | Meaning |
-|---|---|---|
+| HTTP | Type | Meaning |
+| --- | --- | --- |
 | 200 | OK | Response successful |
-| 404 | Not found | Invalid endpoint |
+| 400 | invalid_request | Malformed client request |
+| 401 | unauthorized | Missing/invalid proxy API key |
+| 404 | not_found | Invalid endpoint |
+| 429 | rate_limit_error | Upstream rate limit (model-level or account-level); includes `Retry-After` |
 | 500 | server_error | Internal proxy error (exception) |
-| 502 | empty_response | DeepSeek returned empty content |
+| 502 | empty_response | DeepSeek returned empty content after all retries |
+| 502 | malformed_tool_call | Tool-call markup detected but unparseable after strict re-prompt |
 
 Error response format:
+
 ```json
 {
   "error": {
     "message": "DeepSeek returned empty content",
     "type": "empty_response",
-    "agent": "security-guy",
+    "agent": "my-agent",
     "session_id": "uuid",
     "message_count": 17,
     "history_length": 5
@@ -641,44 +485,48 @@ Error response format:
 }
 ```
 
+Rate-limit responses also include `Retry-After: 30` and classify the failure in `classifyRecoveryFailure()` so integrators can honor backoff.
+
 ---
 
-## 10. Known Limitations
+## 8. Known Limitations
 
 | Issue | Cause | Impact |
-|---|---|---|
-| Empty responses at msg 17-34 | DeepSeek web session instability | Conversation interrupted, retry needed |
-| No native tool calling | DeepSeek Web API doesn't support it | LLM may generate malformed tool calls |
+| --- | --- | --- |
+| Empty responses in long sessions | DeepSeek web session instability | Conversation interrupted; auto-retried with fresh session |
+| No native tool calling | DeepSeek Web API doesn't support it | Tool calls are prompt-emulated; guard rails mitigate drift |
 | Response time 3-17s | PoW + network to DeepSeek | Slower than official API |
 | Session TTL ~2h | DeepSeek web browser timeout | Periodic session resets |
-| Credentials expire | Browser tokens/cookies change | Proxy needs re-auth |
-| Same DeepSeek account | All agents share one web login | Rate limiting across all sessions |
+| Credentials expire | Browser tokens/cookies change | Proxy needs re-auth (`npm run auth`) |
+| Rate limiting | Free web tier throttles rapid/parallel turns | Retried with backoff; surfaced as 429 |
+| Model narration/refusal | DeepSeek sometimes writes prose instead of tool markup | Re-prompt fallback + hardened prompt |
 
 ---
 
-## 11. Comparison: Web API vs Official API
+## 9. Running & Testing
 
-| Feature | Web API (Proxy) | Official API |
-|---|---|---|
-| **Cost** | Free | Paid (per-token) |
-| **Model** | DeepSeek V3 | DeepSeek V4 Flash / V3 |
-| **Tool calling** | Hacky (text injection) | Native (structured) |
-| **Streaming** | Yes | Yes |
-| **Reliability** | Medium (session drops) | High (SLA) |
-| **Speed** | 3-17s per call | 1-5s per call |
-| **Auth** | Cookie/token | API key |
-| **PoW** | Required every call | None |
-| **API key needed** | No | Yes |
+```bash
+npm run auth                      # interactive DeepSeek login (Chrome)
+NON_INTERACTIVE=1 npm start       # start proxy on :9655
+npm run doctor -- --offline       # validate auth config
+npm test                          # syntax + unit tests
+
+# live smoke tests against a running proxy:
+BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
+```
 
 ---
 
-## 12. File Locations
+## 10. File Locations
 
 | File | Path |
-|---|---|
-| Proxy server | `/root/.hermes/profiles/security-guy/scripts/deepseek-api-server.js` |
-| Security Guy SOUL | `/root/.hermes/profiles/security-guy/SOUL.md` |
-| Security Guy config | `/root/.hermes/profiles/security-guy/config.yaml` |
-| Gateway logs | `/root/.hermes/profiles/security-guy/logs/gateway.log` |
-| Agent logs | `/root/.hermes/profiles/security-guy/logs/agent.log` |
-| Error logs | `/root/.hermes/profiles/security-guy/logs/errors.log` |
+| --- | --- |
+| Proxy server | `server.js` |
+| PoW solver | `lib/pow.js` |
+| CLI client | `client.js` |
+| Auth helpers | `scripts/auth.js`, `scripts/auth_import.js`, `scripts/deepseek_chrome_auth.js` |
+| Diagnostics | `scripts/doctor.js`, `scripts/probe_deepseek_models.js` |
+| Live tests | `scripts/live_agentic_smoke_tests.mjs` |
+| Unit tests | `tests/unit.test.js` |
+| Docs | `README.md`, `AGENTS.md`, `docs/api-documentation.md` |
+| Container | `Containerfile` |

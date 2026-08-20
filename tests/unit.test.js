@@ -192,6 +192,29 @@ test('consumed upstream HTTP errors retain status, type, and retry hints', () =>
   assert.equal(unauthorized.type, 'authentication_error');
 });
 
+test('model-level rate limits and transient errors are classified as retryable', () => {
+  const rate = serverInternals.isRateLimitModelError;
+  const transient = serverInternals.isTransientModelError;
+  const classify = serverInternals.classifyRecoveryFailure;
+
+  assert.equal(rate({ type: 'error', content: 'Слишком частые сообщения. Повторите попытку позже.' }), true);
+  assert.equal(rate({ type: 'error', content: 'Too frequent messages. Try again later.' }), true);
+  assert.equal(rate({ type: 'error', content: 'rate limit exceeded' }), true);
+  assert.equal(rate({ type: 'error', content: 'backend error' }), false);
+
+  assert.equal(transient({ type: 'error', content: 'temporarily unavailable' }), true);
+  assert.equal(transient({ type: 'error', content: 'service busy, try again' }), true);
+  assert.equal(transient({ type: 'error', content: 'Слишком частые сообщения.' }), false);
+
+  const limited = classify({ type: 'error', content: 'Too frequent messages.' });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.type, 'rate_limit_error');
+  assert.ok(limited.retryAfter > 0);
+
+  const hard = classify({ type: 'error', content: 'some hard failure' });
+  assert.equal(hard.status, 502);
+});
+
 test('sweepIdleSessions evicts only idle entries', () => {
   serverInternals.sessions.set('stale-x', { lastActivityAt: 1 });
   serverInternals.sessions.set('fresh-x', { lastActivityAt: Date.now() });
@@ -428,6 +451,162 @@ test('parseToolCall rejects partially consumed DSML parameters and wrapper scope
     assert.equal(serverInternals.parseToolCall(malformed), null, malformed);
     assert.equal(serverInternals.looksLikeToolCallMarkup(malformed), true, malformed);
   }
+});
+
+test('looksLikeToolIntentWithoutCall flags refusals and declared intent, ignores benign prose', () => {
+  const flag = serverInternals.looksLikeToolIntentWithoutCall;
+
+  // Refusals / claimed limitations — a tool almost certainly could have helped.
+  assert.equal(flag("I don't have access to real-time data, so I can't give you the current time."), true);
+  assert.equal(flag('As an AI, I cannot run commands on your machine.'), true);
+  assert.equal(flag("I'm sorry, but I can't check the current time."), true);
+  assert.equal(flag('I am unable to read that file for you.'), true);
+  assert.equal(flag("I don't have access to that file."), true);
+
+  // Declared intent to act, but no tool call emitted.
+  assert.equal(flag("I'll check the current time for you."), true);
+  assert.equal(flag('I will read that file now.'), true);
+  assert.equal(flag("Let me search for that."), true);
+  assert.equal(flag("I'm going to run the tests."), true);
+  assert.equal(flag('I need to write that file.'), true);
+
+  // The exact reported symptom: "Let me try ..." (the verb after "try" is what
+  // matters) and a truncated sentence ending with a colon.
+  assert.equal(flag('Let me try installing the missing dependencies properly in this environment:'), true);
+  assert.equal(flag("I'll try to fix that now:"), true);
+  assert.equal(flag('Let me attempt to run the check…'), true);
+  assert.equal(flag('I am going to look into it...'), true);
+
+  // Benign explanatory answers that should NOT trigger a re-prompt.
+  assert.equal(flag("I'll explain how that works."), false);
+  assert.equal(flag('Let me walk you through the steps.'), false);
+  assert.equal(flag('The answer is 42.'), false);
+  assert.equal(flag(''), false);
+  assert.equal(flag(undefined), false);
+});
+
+test('MEDIA injection is opt-in and off by default', () => {
+  // Off unless DEEPSEEK_INJECT_MEDIA is set — Claude Code must not see MEDIA tags.
+  assert.equal(serverInternals.INJECT_MEDIA_PATHS, false);
+
+  // The extractor itself still works when the feature is enabled.
+  const paths = serverInternals.extractScreenshotPaths([
+    { role: 'tool', content: '{"screenshot_path": "/tmp/shot.png"}' },
+  ]);
+  // /tmp/shot.png does not exist on disk, so no MEDIA tag is emitted (by design).
+  assert.deepEqual(paths, []);
+});
+
+test('findLastToolFailure only fires on the most recent failed tool result', () => {
+  const detect = serverInternals.findLastToolFailure;
+
+  assert.match(detect([
+    { role: 'tool', content: 'error while loading shared libraries: libglib-2.0.so.0' },
+  ]), /libglib/);
+  assert.match(detect([
+    { role: 'tool', content: 'ok' },
+    { role: 'user', content: 'continue' },
+    { role: 'tool', content: 'Failed to launch Chromium: missing deps' },
+  ]), /Failed to launch/);
+  // Most recent tool result was fine -> no failure reminder.
+  assert.equal(detect([
+    { role: 'tool', content: 'error while loading lib' },
+    { role: 'tool', content: 'wrote file successfully' },
+  ]), null);
+  assert.equal(detect([]), null);
+});
+
+test('formatMessages injects a keep-working reminder after a failed tool result', () => {
+  const tools = [{ type: 'function', function: { name: 'run_command', description: 'x', parameters: { type: 'object' } } }];
+  const messages = [
+    { role: 'user', content: 'take a screenshot' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'run_command', arguments: '{"command":"playwright"}' } }] },
+    { role: 'tool', tool_call_id: 'x1', content: 'error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file' },
+    { role: 'user', content: 'continue' },
+  ];
+  const { prompt } = serverInternals.formatMessages(messages, tools);
+  assert.match(prompt, /\[TOOL FAILURE\].*Do NOT stop and return control to the user/i);
+  assert.match(prompt, /retry with a fix, try an alternative tool or approach/i);
+});
+
+test('formatToolDefinitions instructs the model to call tools and never refuse', () => {
+  const text = serverInternals.formatToolDefinitions([
+    { type: 'function', function: { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } } },
+  ]);
+
+  assert.match(text, /you MUST emit that tool call/i);
+  assert.match(text, /Do NOT answer from memory, do NOT refuse/i);
+  assert.match(text, /Never refuse or claim you lack access when a relevant tool exists/i);
+  assert.match(text, /NEVER fabricate, mock, or simulate results/i);
+  assert.match(text, /NEVER present mock or placeholder output as a real result/i);
+  assert.match(text, /report that honestly rather than faking the outcome/i);
+  assert.match(text, /\{"tool_call":\{"name":"read_file","arguments":\{"path":"\/etc\/hosts"\}\}\}/i);
+  assert.match(text, /Only if no tool is relevant, answer the user directly/i);
+});
+
+test('findRepeatedToolCallLoop detects only identical consecutive repeats', () => {
+  const detect = serverInternals.findRepeatedToolCallLoop;
+  const call = (name, args) => ({ role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name, arguments: args } }] });
+
+  // Three identical Skill(loop) calls in a row -> loop detected.
+  const loop = detect([
+    call('Skill', '{"name":"loop"}'),
+    call('Skill', '{"name":"loop"}'),
+    call('Skill', '{"name":"loop"}'),
+  ]);
+  assert.deepEqual(loop, { name: 'Skill', args: '{"name":"loop"}', count: 3 });
+
+  // Two identical then a different call -> no loop.
+  assert.equal(detect([
+    call('Skill', '{"name":"loop"}'),
+    call('Skill', '{"name":"loop"}'),
+    call('read_file', '{"path":"/a"}'),
+  ]), null);
+
+  // Same name but different args (e.g. reading several files) -> no loop.
+  assert.equal(detect([
+    call('read_file', '{"path":"/a"}'),
+    call('read_file', '{"path":"/a"}'),
+    call('read_file', '{"path":"/b"}'),
+  ]), null);
+
+  // Fewer than three calls -> no loop.
+  assert.equal(detect([call('Skill', '{"name":"loop"}'), call('Skill', '{"name":"loop"}')]), null);
+  assert.equal(detect([]), null);
+});
+
+test('formatMessages warns when a tool call loop is detected', () => {
+  const tools = [{ type: 'function', function: { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } } }];
+  const messages = [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Skill', arguments: '{"name":"loop"}' } }] },
+    { role: 'tool', tool_call_id: 'x1', content: 'Successfully loaded skill' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Skill', arguments: '{"name":"loop"}' } }] },
+    { role: 'tool', tool_call_id: 'x2', content: 'Successfully loaded skill' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Skill', arguments: '{"name":"loop"}' } }] },
+    { role: 'tool', tool_call_id: 'x3', content: 'Successfully loaded skill' },
+  ];
+  const { prompt } = serverInternals.formatMessages(messages, tools);
+  assert.match(prompt, /\[LOOP WARNING\].*Skill.*Do NOT call Skill again/i);
+});
+
+test('formatMessages appends a tail tool reminder only when tools are present', () => {
+  const tools = [
+    { type: 'function', function: { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } } },
+  ];
+  const withTools = serverInternals.formatMessages(
+    [{ role: 'user', content: 'read /etc/hosts' }],
+    tools,
+  );
+  const withoutTools = serverInternals.formatMessages(
+    [{ role: 'user', content: 'read /etc/hosts' }],
+    [],
+  );
+
+  // The reminder must sit at the END of the prompt so it stays fresh in deep contexts.
+  assert.match(withTools.prompt, /\[REMINDER\].*strict JSON tool call/i);
+  assert.ok(withTools.prompt.endsWith('— emit the call.'), 'reminder should be last');
+  assert.doesNotMatch(withoutTools.prompt, /\[REMINDER\]/);
 });
 
 test('tool schema compaction drops prose annotations but preserves validation shape', () => {

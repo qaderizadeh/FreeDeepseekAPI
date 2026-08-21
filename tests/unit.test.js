@@ -532,6 +532,31 @@ test('findLastToolFailure only fires on the most recent failed tool result', () 
   assert.equal(detect([]), null);
 });
 
+test('formatMessages explains pkill -f self-kill on the first tool failure', () => {
+  const tools = [{ type: 'function', function: { name: 'run_command', description: 'x', parameters: { type: 'object' } } }];
+  // Single failed Bash call using pkill -f — no loop (fewer than 3 calls), so
+  // only the TOOL FAILURE path can carry the self-kill explanation.
+  const messages = [
+    { role: 'user', content: 'start the dev server' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"pkill -9 -f vite 2>/dev/null; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 8"}' } }] },
+    { role: 'tool', tool_call_id: 'x1', content: 'Error: Exit code 1' },
+    { role: 'user', content: 'so?' },
+  ];
+  const { prompt } = serverInternals.formatMessages(messages, tools);
+  assert.match(prompt, /\[TOOL FAILURE\]/);
+  assert.match(prompt, /kills its own shell/);
+  assert.match(prompt, /pkill -x vite/);
+
+  // Control: failed command WITHOUT pkill -> no self-kill hint.
+  const noPkill = serverInternals.formatMessages([
+    { role: 'user', content: 'run it' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"npm run build"}' } }] },
+    { role: 'tool', tool_call_id: 'x2', content: 'Error: exit code 1' },
+  ], tools);
+  assert.match(noPkill.prompt, /\[TOOL FAILURE\]/);
+  assert.doesNotMatch(noPkill.prompt, /kills its own shell/);
+});
+
 test('formatMessages injects a keep-working reminder after a failed tool result', () => {
   const tools = [{ type: 'function', function: { name: 'run_command', description: 'x', parameters: { type: 'object' } } }];
   const messages = [

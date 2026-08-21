@@ -1941,6 +1941,28 @@ function findRepeatedToolCallLoop(messages) {
     return null;
 }
 
+// Arguments of the most recent tool call in the conversation (for injecting
+// targeted failure hints, e.g. the pkill -f self-kill explanation).
+function lastToolCallArgs(messages) {
+    const msgs = messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        const msg = msgs[i];
+        if (!msg || msg.role !== 'assistant') continue;
+        if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            return String(msg.tool_calls[msg.tool_calls.length - 1].function?.arguments || '');
+        }
+        if (Array.isArray(msg.content)) {
+            for (let j = msg.content.length - 1; j >= 0; j--) {
+                const part = msg.content[j];
+                if (part && part.type === 'tool_use') {
+                    return JSON.stringify(part.input || {});
+                }
+            }
+        }
+    }
+    return '';
+}
+
 // Patterns that indicate a tool execution FAILED (not just empty/success output).
 const TOOL_FAILURE_PATTERNS = /(?:error while loading|error:|failed to|failed:|command failed|exited with code|exit code|no such file|not found|cannot open|can'?t open|could not (?:launch|open|find|start)|couldn'?t (?:launch|open|find|start)|unable to (?:launch|open|find|start|install)|permission denied|not installed|is not (?:installed|available)|exception|traceback|stack trace|SyntaxError|ReferenceError|TypeError)/i;
 
@@ -2010,7 +2032,15 @@ function formatMessages(messages, tools) {
     // stopping and handing control back to the user mid-task.
     const toolFailure = findLastToolFailure(messages);
     if (toolFailure) {
-        conversation += `\n\n[TOOL FAILURE] The most recent tool call failed with: "${toolFailure}". Do NOT stop and return control to the user, and do NOT just re-run the same or nearly identical command again — it already failed. Diagnose the error first, fix the root cause, try a genuinely different approach, or complete the parts you can — then report the actual outcome.`;
+        let failureBlock = `\n\n[TOOL FAILURE] The most recent tool call failed with: "${toolFailure}". Do NOT stop and return control to the user, and do NOT just re-run the same or nearly identical command again — it already failed. Diagnose the error first, fix the root cause, try a genuinely different approach, or complete the parts you can — then report the actual outcome.`;
+        // If the failing command used `pkill -f`, explain the self-kill footgun
+        // right here — the loop warning only fires after 3+ repeats, so a single
+        // failure may otherwise never get the hint.
+        const lastBashArgs = lastToolCallArgs(messages);
+        if (/pkill\s+(-[0-9]+\s+)*-f/i.test(lastBashArgs)) {
+            failureBlock += ` NOTE: your last command used \`pkill -f <pattern>\`. \`pkill -f\` matches the FULL command line — including the shell currently running your compound command — so it kills its own shell and returns "Exit code 1". Use a pattern that does NOT appear in your own command line (e.g. match the actual server binary, or use \`pkill -x vite\` or kill by PID).`;
+        }
+        conversation += failureBlock;
         console.log(`[safety-net] TOOL FAILURE injected for latest failed tool result: ${toolFailure.slice(0, 120)}`);
     }
     // Break degenerate tool loops: if the same (or near-identical) call was
@@ -2775,6 +2805,7 @@ module.exports = {
         formatToolDefinitions,
         findRepeatedToolCallLoop,
         findLastToolFailure,
+        lastToolCallArgs,
         extractScreenshotPaths,
         INJECT_MEDIA_PATHS,
         parseToolCall,

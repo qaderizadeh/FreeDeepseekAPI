@@ -526,7 +526,8 @@ test('formatMessages injects a keep-working reminder after a failed tool result'
   ];
   const { prompt } = serverInternals.formatMessages(messages, tools);
   assert.match(prompt, /\[TOOL FAILURE\].*Do NOT stop and return control to the user/i);
-  assert.match(prompt, /retry with a fix, try an alternative tool or approach/i);
+  assert.match(prompt, /do NOT just re-run the same or nearly identical command/i);
+  assert.match(prompt, /Diagnose the error first/i);
 });
 
 test('formatToolDefinitions instructs the model to call tools and never refuse', () => {
@@ -544,7 +545,7 @@ test('formatToolDefinitions instructs the model to call tools and never refuse',
   assert.match(text, /Only if no tool is relevant, answer the user directly/i);
 });
 
-test('findRepeatedToolCallLoop detects only identical consecutive repeats', () => {
+test('findRepeatedToolCallLoop detects identical and near-identical consecutive repeats', () => {
   const detect = serverInternals.findRepeatedToolCallLoop;
   const call = (name, args) => ({ role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name, arguments: args } }] });
 
@@ -570,9 +571,61 @@ test('findRepeatedToolCallLoop detects only identical consecutive repeats', () =
     call('read_file', '{"path":"/b"}'),
   ]), null);
 
+  // Near-identical Bash commands (small tweaks: sleep 8 vs sleep 12, extra
+  // echo prefix) — the exact death-loop pattern from real sessions -> detected.
+  const bashLoop = detect([
+    call('Bash', '{"command":"pkill -9 -f vite 2>/dev/null; pkill -9 -f ngrok 2>/dev/null; sleep 2; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 8; curl -s http://localhost:5173"}'),
+    call('Bash', '{"command":"pkill -9 -f vite 2>/dev/null; pkill -9 -f ngrok 2>/dev/null; sleep 2; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 12; curl -s http://localhost:5173"}'),
+    call('Bash', '{"command":"echo Starting Vite... && pkill -9 -f vite 2>/dev/null; pkill -9 -f ngrok 2>/dev/null; sleep 2; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 8; curl -s http://localhost:5173"}'),
+  ]);
+  assert.ok(bashLoop, 'near-identical Bash retry loop should be detected');
+  assert.equal(bashLoop.name, 'Bash');
+  assert.ok(bashLoop.count >= 3);
+
+  // A real sequence of distinct Bash commands (diagnosing, not repeating) -> no loop.
+  assert.equal(detect([
+    call('Bash', '{"command":"ls"}'),
+    call('Bash', '{"command":"cat vite.config.ts"}'),
+    call('Bash', '{"command":"npm install"}'),
+  ]), null);
+
   // Fewer than three calls -> no loop.
   assert.equal(detect([call('Skill', '{"name":"loop"}'), call('Skill', '{"name":"loop"}')]), null);
   assert.equal(detect([]), null);
+});
+
+test('findRepeatedToolCallLoop death-spiral fallback fires on same-name failing calls', () => {
+  const detect = serverInternals.findRepeatedToolCallLoop;
+  // 4 consecutive Bash calls with DIFFERENT arguments, all failing — the model
+  // is thrashing between variations of a broken approach. The failure flag in
+  // the latest tool result triggers the fallback.
+  const msgs = [
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"npm run dev -- --host"}' } }] },
+    { role: 'tool', tool_call_id: 'x1', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"npx vite --host"}' } }] },
+    { role: 'tool', tool_call_id: 'x2', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"vite --host 0.0.0.0"}' } }] },
+    { role: 'tool', tool_call_id: 'x3', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"npm run dev"}' } }] },
+    { role: 'tool', tool_call_id: 'x4', content: 'Error: Exit code 1' },
+  ];
+  const loop = detect(msgs);
+  assert.ok(loop, 'thrashing same-name loop with failures should be detected');
+  assert.equal(loop.name, 'Bash');
+  assert.ok(loop.spiral === true || loop.count >= 3);
+
+  // Same 4 different Bash calls but the last one SUCCEEDED -> no loop (legit progress).
+  const ok = detect([
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"ls"}' } }] },
+    { role: 'tool', tool_call_id: 'x1', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"cat x"}' } }] },
+    { role: 'tool', tool_call_id: 'x2', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"ls -la"}' } }] },
+    { role: 'tool', tool_call_id: 'x3', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"pwd"}' } }] },
+    { role: 'tool', tool_call_id: 'x4', content: '/home/runner/workspace' },
+  ]);
+  assert.equal(ok, null, 'recovery after failures should not be flagged as a loop');
 });
 
 test('formatMessages warns when a tool call loop is detected', () => {
@@ -588,6 +641,23 @@ test('formatMessages warns when a tool call loop is detected', () => {
   ];
   const { prompt } = serverInternals.formatMessages(messages, tools);
   assert.match(prompt, /\[LOOP WARNING\].*Skill.*Do NOT call Skill again/i);
+});
+
+test('formatMessages loop warning explains the pkill self-kill footgun for Bash loops', () => {
+  const tools = [{ type: 'function', function: { name: 'Bash', description: 'Run a command', parameters: { type: 'object' } } }];
+  const bash = (cmd) => ({ role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: JSON.stringify({ command: cmd }) } }] });
+  const messages = [
+    bash('pkill -9 -f vite 2>/dev/null; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 8'),
+    { role: 'tool', tool_call_id: 'x1', content: 'Error: Exit code 1' },
+    bash('pkill -9 -f vite 2>/dev/null; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 12'),
+    { role: 'tool', tool_call_id: 'x2', content: 'Error: Exit code 1' },
+    bash('echo Starting && pkill -9 -f vite 2>/dev/null; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 8'),
+    { role: 'tool', tool_call_id: 'x3', content: 'Error: Exit code 1' },
+  ];
+  const { prompt } = serverInternals.formatMessages(messages, tools);
+  assert.match(prompt, /\[LOOP WARNING\]/);
+  assert.match(prompt, /pkill -f/);
+  assert.match(prompt, /kills its own shell/i);
 });
 
 test('formatMessages appends a tail tool reminder only when tools are present', () => {

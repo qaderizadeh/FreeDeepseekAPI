@@ -451,10 +451,11 @@ Syntax checks plus unit tests:
 npm test
 ```
 
-Live smoke tests against a running proxy:
+Live tests against a running proxy:
 
 ```bash
-BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
+BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live       # protocol tests
+BASE_URL=http://127.0.0.1:9655 npm run test:live:loop                       # real-execution agentic loop
 ```
 
 ---

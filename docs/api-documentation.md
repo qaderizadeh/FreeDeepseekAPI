@@ -345,7 +345,7 @@ DeepSeek frequently *narrates* intent instead of emitting tool markup. If it did
 
 - **Narration/refusal fallback** — when tools were offered but `parseToolCall()` finds nothing and `looksLikeToolIntentWithoutCall()` detects declared intent ("I'll/I will/Let me/I'm going to/I'd…" + action verb), refusal ("I can't", "I don't have access", "As an AI…"), or a truncated intent (ending in `:`/`…`), the proxy re-prompts the model up to 2 times — the first attempt shows the model its own prose so it can self-correct.
 - **Tool-failure recovery** — when the most recent tool result is a failure (`error while loading shared libraries`, `cannot open`, `Failed to launch`, non-zero exit…), a `[TOOL FAILURE]` block is injected telling the model to continue working (retry with a fix, try an alternative) instead of stopping.
-- **Loop breaker** — identical repeated tool calls (same name + arguments, 3+ times) trigger a `[LOOP WARNING]` in the next prompt telling the model to stop repeating and answer directly.
+- **Loop breaker** — repeated tool calls (same name + identical **or near-identical** arguments, 3+ times) trigger a `[LOOP WARNING]` in the next prompt telling the model to stop repeating and answer directly. Near-identical matching strips shell retry noise (`sleep N`, `echo … &&`, `2>/dev/null`, quoting), so re-running the same failing command with small tweaks is caught; a death-spiral fallback flags 4+ consecutive same-tool calls when the latest result failed. For `Bash` loops containing `pkill -f`, the warning explains that `pkill -f` matches the running shell's own command line (the classic "Error: Exit code 1" self-kill).
 - **Malformed-markup hard fail** — markup that looks like a tool call but cannot be parsed is retried with a stricter prompt, then fails with HTTP 502 `malformed_tool_call`. It is never leaked to the client as plain text.
 
 All three helpers (`looksLikeToolIntentWithoutCall`, `findRepeatedToolCallLoop`, `isRateLimitModelError`/`isTransientModelError`) are unit-tested.
@@ -500,6 +500,9 @@ Rate-limit responses also include `Retry-After: 30` and classify the failure in 
 | Credentials expire | Browser tokens/cookies change | Proxy needs re-auth (`npm run auth`) |
 | Rate limiting | Free web tier throttles rapid/parallel turns | Retried with backoff; surfaced as 429 |
 | Model narration/refusal | DeepSeek sometimes writes prose instead of tool markup | Re-prompt fallback + hardened prompt |
+| Model loops | DeepSeek repeats the same/near-identical failing tool call | `[LOOP WARNING]` injected + `pkill -f` self-kill explanation |
+
+Every time a guard fires, the proxy logs a `[safety-net]` line (e.g. `[safety-net] LOOP WARNING injected: Bash x4`, `[safety-net] TOOL FAILURE injected for latest failed tool result: …`) so operators can see the nets catching real drift in agent sessions.
 
 ---
 
@@ -513,6 +516,11 @@ npm test                          # syntax + unit tests
 
 # live smoke tests against a running proxy:
 BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
+
+# real-execution agentic loop (shell + files executed for real):
+BASE_URL=http://127.0.0.1:9655 npm run test:live:loop
+#   optional: TASK_FILE=/path/to/task.txt (task text must come from a file, not
+#   an inline env var — see AGENTS.md), MODEL=<model>, MAX_TURNS=<n>
 ```
 
 ---
@@ -526,7 +534,7 @@ BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
 | CLI client | `client.js` |
 | Auth helpers | `scripts/auth.js`, `scripts/auth_import.js`, `scripts/deepseek_chrome_auth.js` |
 | Diagnostics | `scripts/doctor.js`, `scripts/probe_deepseek_models.js` |
-| Live tests | `scripts/live_agentic_smoke_tests.mjs` |
+| Live tests | `scripts/live_agentic_smoke_tests.mjs`, `scripts/live_real_loop_test.mjs` |
 | Unit tests | `tests/unit.test.js` |
 | Docs | `README.md`, `AGENTS.md`, `docs/api-documentation.md` |
 | Container | `Containerfile` |

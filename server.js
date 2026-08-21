@@ -1801,10 +1801,59 @@ function isTimeoutError(error) {
     return name === 'TimeoutError' || name === 'AbortError' || /(?:timed?\s*out|timeout)/i.test(message);
 }
 
-// Detect a degenerate agent loop: the exact same tool call (identical name AND
-// arguments) executed 3+ times in a row. DeepSeek occasionally fixates on one
-// tool — e.g. repeatedly loading a skill — and repeats it across turns. We can't
-// stop the model mid-loop, but we can inject a warning into the next prompt.
+// Normalize tool arguments for loop-similarity comparison. Real loops are rarely
+// byte-identical: the model re-runs the SAME shell pipeline with small tweaks
+// (sleep 8 vs sleep 12, an added echo prefix, dropped 2>/dev/null). Strip that
+// noise so the core command remains comparable.
+function normalizeArgsForSimilarity(s) {
+    return String(s || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        // JSON-escaped quotes ("\"vite\"") differ between retries; unescape first
+        .replace(/\\/g, '')
+        // sleep durations are retry noise
+        .replace(/\bsleep\s+\d+(?:\.\d+)?\b/g, 'sleep N')
+        // "echo ... &&" prefixes are narration noise
+        .replace(/echo\s+["'][^"']*["']\s*&&\s*/g, '')
+        // stderr redirection noise
+        .replace(/2?>?\/dev\/null/g, '')
+        // quote characters differ between retries
+        .replace(/["']/g, '');
+}
+
+// Longest-common-substring similarity. Two argument strings are "similar" when
+// they share a long common core after normalization.
+function toolArgsSimilar(a, b) {
+    const A = normalizeArgsForSimilarity(a);
+    const B = normalizeArgsForSimilarity(b);
+    if (!A || !B) return false;
+    if (A === B) return true;
+    if (A.length < 24 || B.length < 24) return false; // too short to judge reliably
+    const limit = Math.min(A.length, B.length, 800);
+    const M = A.slice(0, limit);
+    const N = B.slice(0, limit);
+    const dp = new Uint16Array(N.length + 1);
+    let best = 0;
+    for (let i = 1; i <= M.length; i++) {
+        let prev = 0;
+        for (let j = 1; j <= N.length; j++) {
+            const cur = dp[j];
+            dp[j] = (M[i - 1] === N[j - 1]) ? prev + 1 : 0;
+            if (dp[j] > best) best = dp[j];
+            prev = cur;
+        }
+    }
+    const shorter = Math.min(M.length, N.length);
+    return best >= 30 && best >= shorter * 0.5;
+}
+
+// Detect a degenerate agent loop: the same tool called repeatedly with identical
+// OR near-identical arguments (e.g. the same shell command with minor tweaks)
+// executed 3+ times in a row. DeepSeek occasionally fixates on one tool —
+// repeatedly loading a skill, or re-running the same failing command with small
+// variations — and repeats it across turns. We can't stop the model mid-loop,
+// but we can inject a warning into the next prompt.
 function findRepeatedToolCallLoop(messages) {
     const calls = [];
     for (const msg of (messages || [])) {
@@ -1818,16 +1867,52 @@ function findRepeatedToolCallLoop(messages) {
     if (calls.length < 3) return null;
     const last = calls[calls.length - 1];
     if (!last.name) return null;
-    let count = 0;
+
+    // How many consecutive calls use the same tool name?
+    let sameNameRun = 0;
     for (let i = calls.length - 1; i >= 0; i--) {
-        if (calls[i].name === last.name && calls[i].args === last.args) count++;
-        else break;
+        if (calls[i].name !== last.name) break;
+        sameNameRun++;
     }
-    return count >= 3 ? { name: last.name, args: last.args, count } : null;
+    const rep = calls[calls.length - sameNameRun]; // first call of the run
+
+    // Run of 3+ calls whose arguments are identical OR near-identical to the
+    // first call of the run (comparison against the representative tolerates
+    // drift across the tail of the run). Every call in the run — including the
+    // most recent one — must be similar to the representative.
+    let similarCount = 0;
+    for (let i = calls.length - 1; i >= 0; i--) {
+        const c = calls[i];
+        if (c.name !== last.name) break;
+        if (!toolArgsSimilar(c.args, rep.args)) break;
+        similarCount++;
+    }
+    if (similarCount >= 3) return { name: last.name, args: rep.args, count: similarCount };
+
+    // Tolerance pass: compare each call to its immediate predecessor instead of
+    // the run's first call. This catches loops where the command drifts
+    // gradually (each retry adds an echo prefix or a cd), so no single call is
+    // similar to the first, but every step is similar to the one before it.
+    let chainCount = 0;
+    for (let i = calls.length - 1; i >= 0; i--) {
+        const c = calls[i];
+        if (c.name !== last.name) break;
+        if (chainCount > 0 && !toolArgsSimilar(c.args, calls[i + 1].args)) break;
+        chainCount++;
+    }
+    if (chainCount >= 3) return { name: last.name, args: last.args, count: chainCount };
+
+    // Death-spiral fallback: 4+ consecutive same-tool calls with ANY arguments
+    // while the most recent tool result failed — the model is thrashing between
+    // variations of a broken command instead of diagnosing the error.
+    if (sameNameRun >= 4 && findLastToolFailure(messages)) {
+        return { name: last.name, args: rep.args, count: sameNameRun, spiral: true };
+    }
+    return null;
 }
 
 // Patterns that indicate a tool execution FAILED (not just empty/success output).
-const TOOL_FAILURE_PATTERNS = /(?:error while loading|error:|failed to|failed:|command failed|exited with code|no such file|not found|cannot open|can'?t open|could not (?:launch|open|find|start)|couldn'?t (?:launch|open|find|start)|unable to (?:launch|open|find|start|install)|permission denied|not installed|is not (?:installed|available)|exception|traceback|stack trace|SyntaxError|ReferenceError|TypeError)/i;
+const TOOL_FAILURE_PATTERNS = /(?:error while loading|error:|failed to|failed:|command failed|exited with code|exit code|no such file|not found|cannot open|can'?t open|could not (?:launch|open|find|start)|couldn'?t (?:launch|open|find|start)|unable to (?:launch|open|find|start|install)|permission denied|not installed|is not (?:installed|available)|exception|traceback|stack trace|SyntaxError|ReferenceError|TypeError)/i;
 
 // Check whether the MOST RECENT tool result in the conversation was a failure.
 // When a tool errors (e.g. Playwright can't launch), DeepSeek tends to stop and
@@ -1895,14 +1980,25 @@ function formatMessages(messages, tools) {
     // stopping and handing control back to the user mid-task.
     const toolFailure = findLastToolFailure(messages);
     if (toolFailure) {
-        conversation += `\n\n[TOOL FAILURE] The most recent tool call failed with: "${toolFailure}". Do NOT stop and return control to the user. Continue the task: retry with a fix, try an alternative tool or approach, or complete the parts you can — then report the actual outcome.`;
+        conversation += `\n\n[TOOL FAILURE] The most recent tool call failed with: "${toolFailure}". Do NOT stop and return control to the user, and do NOT just re-run the same or nearly identical command again — it already failed. Diagnose the error first, fix the root cause, try a genuinely different approach, or complete the parts you can — then report the actual outcome.`;
+        console.log(`[safety-net] TOOL FAILURE injected for latest failed tool result: ${toolFailure.slice(0, 120)}`);
     }
-    // Break degenerate tool loops: if the same call was repeated 3+ times in a
-    // row, the model must see the warning LAST, after the generic tool reminder,
-    // so it overrides the "emit a tool call" instinct for this turn.
+    // Break degenerate tool loops: if the same (or near-identical) call was
+    // repeated 3+ times in a row, the model must see the warning LAST, after the
+    // generic tool reminder, so it overrides the "emit a tool call" instinct for
+    // this turn.
     const toolLoop = findRepeatedToolCallLoop(messages);
     if (toolLoop) {
-        conversation += `\n\n[LOOP WARNING] You have already called ${toolLoop.name} ${toolLoop.count} times in a row with identical arguments, and every call was executed with its result returned. Do NOT call ${toolLoop.name} again. Use the results you already have to continue the task, or answer the user directly.`;
+        let warning = `\n\n[LOOP WARNING] You have already called ${toolLoop.name} ${toolLoop.count} times in a row with identical or nearly identical arguments, and every call was executed with its result returned. Do NOT call ${toolLoop.name} again with the same or nearly identical arguments. Use the results you already have to continue the task, or answer the user directly.`;
+        // Common root cause of "Error: Exit code 1" loops: `pkill -f <pattern>`
+        // matches the FULL command line, including the very shell running the
+        // command — so it kills its own shell and the whole compound command
+        // dies. Point the model at this footgun when it is clearly present.
+        if (toolLoop.name === 'Bash' && /pkill\s+(-[0-9]+\s+)*-f/i.test(toolLoop.args)) {
+            warning += ` IMPORTANT: your commands contain \`pkill -f <pattern>\`. \`pkill -f\` matches the full command line — including the shell currently running your compound command — so it kills its own shell and returns "Exit code 1". Use a pattern that does NOT appear in your own command line (e.g. match the actual server binary, or use \`pkill -x vite\` or kill by PID).`;
+        }
+        conversation += warning;
+        console.log(`[safety-net] LOOP WARNING injected: ${toolLoop.name} x${toolLoop.count}${toolLoop.spiral ? ' (death spiral)' : ''}`);
     }
     return { prompt: conversation.trim(), systemPrompt: systemPrompt.trim() };
 }

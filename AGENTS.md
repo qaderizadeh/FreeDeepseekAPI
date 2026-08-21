@@ -20,7 +20,8 @@ FreeDeepseekAPI is a **zero-dependency Node.js proxy** that exposes DeepSeek's f
 | `scripts/deepseek_chrome_auth.js` | Chrome CDP automation for the login flow. |
 | `scripts/doctor.js` | Diagnostics: auth file validity, permissions, live PoW reachability. |
 | `scripts/probe_deepseek_models.js` | Probes DeepSeek Web model modes (`default`, `expert`, `vision` × thinking × search). |
-| `scripts/live_agentic_smoke_tests.mjs` | Live end-to-end tests against a running proxy (needs real auth + network). |
+| `scripts/live_agentic_smoke_tests.mjs` | Live protocol tests against a running proxy (needs real auth + network). |
+| `scripts/live_real_loop_test.mjs` | Real-interaction agentic loop driver: executes tools for real (shell/FS) through `/v1/messages` and stresses the loop breaker + tool-failure reminders. |
 | `tests/unit.test.js` | Node's built-in test runner; covers parsers, prompt builders, recovery logic. |
 | `chrome-extension/` | Optional browser extension for auth/cookies. |
 | `docs/api-documentation.md` | Full API + architecture documentation. |
@@ -43,7 +44,9 @@ These exist because DeepSeek frequently *narrates* intent ("I'll do X…") or *r
 
 - **Narration/refusal detector** — `looksLikeToolIntentWithoutCall(text)`: matches "I'll / I will / Let me / I'm going to / I am going to / I'd / I would" + action verbs, "I can't", "I don't have access", "As an AI", truncated intents ending in `:` or `…`. When tools were offered and this fires, the proxy re-prompts the model up to 2 times (showing it its own prose) before giving up.
 - **Tool-failure reminder** — when the latest tool result indicates failure ("error while loading shared libraries", "Failed to launch", "cannot open", …), the proxy injects a `[TOOL FAILURE]` block telling the model to keep working instead of stopping.
-- **Loop breaker** — `findRepeatedToolCallLoop()`: when the same tool call (name + arguments) appears 3+ times in a row, the proxy injects a `[LOOP WARNING]` telling the model to stop repeating.
+- **Loop breaker** — `findRepeatedToolCallLoop()`: when the same tool call (name + identical **or near-identical** arguments) appears 3+ times in a row, the proxy injects a `[LOOP WARNING]` telling the model to stop repeating. Near-identical matching normalizes shell retry noise (`sleep N`, `echo … &&` prefixes, `2>/dev/null`, quoting) so re-running the same broken command with small tweaks is caught; a death-spiral fallback flags 4+ consecutive same-tool calls when the latest result failed. For `Bash` loops that use `pkill -f`, the warning also explains the self-kill footgun (`pkill -f` matches the running shell's own command line — the classic "Error: Exit code 1" self-kill).
+
+  When any guard fires, the proxy logs `[safety-net] …` (e.g. `[safety-net] LOOP WARNING injected: Bash x4`). Watch for these lines in the server log to confirm the nets are catching real drift in agent sessions.
 - **Transient/rate-limit retries** — `isRateLimitModelError()` / `isTransientModelError()` classify DeepSeek's 200-SSE `error` events (including Russian-language messages) so the recovery loop retries with backoff instead of giving up; exhausted retries classify as HTTP 429 `rate_limit_error` with `Retry-After`.
 
 **Invariant:** malformed tool-call markup must never leak to the client as plain text — retry or fail loudly (502 `malformed_tool_call`), never silently downgrade to `end_turn` when tools were expected.
@@ -70,8 +73,11 @@ Live testing (requires valid `deepseek-auth.json` + network):
 
 ```bash
 NON_INTERACTIVE=1 npm start                      # start proxy on :9655
-BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live
+BASE_URL=http://127.0.0.1:9655 MODEL=deepseek-chat npm run test:live        # protocol tests
+BASE_URL=http://127.0.0.1:9655 npm run test:live:loop                        # real-execution agentic loop
 ```
+
+`live_real_loop_test.mjs` reads the task from a file, never from an inline env var — if the driver's own command line contained the task text (e.g. the word `vite`) and the model ran `pkill -f vite`, the driver's parent shell would be killed too. Keep that pattern.
 
 When you change prompt builders (`formatToolDefinitions`, `TOOL_TAIL_REMINDER`, fallback prompts) or the parser, **add/update unit tests** — the exact prompt text is asserted in `tests/unit.test.js`, and behavior is verified live via the smoke tests.
 

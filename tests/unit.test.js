@@ -594,6 +594,39 @@ test('findRepeatedToolCallLoop detects identical and near-identical consecutive 
   assert.equal(detect([]), null);
 });
 
+test('findRepeatedToolCallLoop window fallback catches interspersed retries', () => {
+  const detect = serverInternals.findRepeatedToolCallLoop;
+  // Claude Code interleaves other tools between retries of the same failing
+  // command: Bash(fail), Read, Bash(fail), Read, Bash(fail). The consecutive
+  // checks miss this; the window scan must catch it.
+  const msgs = [
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"pkill -9 -f vite; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 8"}' } }] },
+    { role: 'tool', tool_call_id: 'x1', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Read', arguments: '{"file_path":"/home/runner/workspace/marketmind/package.json"}' } }] },
+    { role: 'tool', tool_call_id: 'x2', content: '{"name":"marketmind"}' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"pkill -9 -f vite; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 10"}' } }] },
+    { role: 'tool', tool_call_id: 'x3', content: 'Error: Exit code 1' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Glob', arguments: '{"pattern":"*.ts"}' } }] },
+    { role: 'tool', tool_call_id: 'x4', content: 'vite.config.ts' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"echo Starting && pkill -9 -f vite; npm run dev -- --host > /tmp/vite.log 2>&1 & sleep 12"}' } }] },
+    { role: 'tool', tool_call_id: 'x5', content: 'Error: Exit code 1' },
+  ];
+  const loop = detect(msgs);
+  assert.ok(loop, 'interspersed Bash retries should be detected as a loop');
+  assert.equal(loop.name, 'Bash');
+  assert.ok(loop.count >= 3);
+
+  // Control: 3 Bash calls with DIFFERENT commands + last success -> no loop.
+  assert.equal(detect([
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"ls"}' } }] },
+    { role: 'tool', tool_call_id: 'a1', content: 'src' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"cat package.json"}' } }] },
+    { role: 'tool', tool_call_id: 'a2', content: '{}' },
+    { role: 'assistant', content: null, tool_calls: [{ type: 'function', function: { name: 'Bash', arguments: '{"command":"npm install"}' } }] },
+    { role: 'tool', tool_call_id: 'a3', content: 'added 1 package' },
+  ]), null);
+});
+
 test('findRepeatedToolCallLoop death-spiral fallback fires on same-name failing calls', () => {
   const detect = serverInternals.findRepeatedToolCallLoop;
   // 4 consecutive Bash calls with DIFFERENT arguments, all failing — the model

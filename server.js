@@ -1908,6 +1908,29 @@ function findRepeatedToolCallLoop(messages) {
     if (sameNameRun >= 4 && findLastToolFailure(messages)) {
         return { name: last.name, args: rep.args, count: sameNameRun, spiral: true };
     }
+
+    // Window fallback: real agent loops are not always consecutive. Claude Code
+    // sessions interleave other tools (Read, Glob, TodoWrite…) between retries
+    // of the same failing command: Bash, Read, Bash, Read, Bash. Scan the last
+    // few calls: if the same tool appears 3+ times with similar arguments while
+    // the most recent tool result failed, it is a loop.
+    const WINDOW = 8;
+    if (calls.length >= 3) {
+        const windowCalls = calls.slice(-WINDOW);
+        const byName = new Map();
+        for (const c of windowCalls) {
+            if (!byName.has(c.name)) byName.set(c.name, []);
+            byName.get(c.name).push(c);
+        }
+        for (const [name, group] of byName) {
+            if (group.length < 3) continue;
+            const repW = group[0];
+            const similarInWindow = group.filter(c => toolArgsSimilar(c.args, repW.args)).length;
+            if (similarInWindow >= 3 && findLastToolFailure(messages)) {
+                return { name, args: repW.args, count: similarInWindow, spiral: true };
+            }
+        }
+    }
     return null;
 }
 

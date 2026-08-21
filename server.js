@@ -1130,7 +1130,8 @@ const TOOL_INTENT_ACTION_VERBS = new Set([
     'resolve', 'verify', 'validate', 'compute', 'calculate', 'analyze', 'measure',
     'monitor', 'set', 'change', 'add', 'append', 'try', 'attempt', 'fix', 'setup',
     'configure', 'debug', 'investigate', 'navigate', 'save', 'push', 'pull', 'merge',
-    'review', 'handle', 'manage', 'process',
+    'review', 'handle', 'manage', 'process', 'get', 'use', 'kill', 'terminate',
+    'grab', 'spin', 'restart', 'launch', 'run', 'start', 'stop',
 ]);
 
 // Intent phrases that precede a declared action ("I'll", "Let me", ...).
@@ -1153,17 +1154,23 @@ function looksLikeToolIntentWithoutCall(text) {
 
     // Declared intent to act: "I'll / I will / Let me / I'm going to / I need to / ..."
     // followed (within a few words, so "Let me try to install ..." still matches)
-    // by an action verb. The narrow first-word check missed "try", "attempt", etc.
+    // by an action verb. IMPORTANT: examine EVERY intent phrase, not just the
+    // first — a model may open with a meta-statement ("Let me use a different
+    // approach") and only state the real action later ("let me just check…",
+    // "let me try one more thing — restart…", "let me get the PIDs first").
     if (TOOL_INTENT_PHRASE_RE.test(s)) {
-        const intent = s.match(new RegExp(`${TOOL_INTENT_PHRASE_RE.source}([^.!?]{0,50})`, 'i'));
-        const after = (intent && intent[1]) || '';
-        const words = after.match(/[A-Za-z][A-Za-z0-9]*/g) || [];
-        for (const w of words.slice(0, 4)) {
-            if (TOOL_INTENT_ACTION_VERBS.has(w.toLowerCase())) return true;
+        const intentRe = new RegExp(`${TOOL_INTENT_PHRASE_RE.source}([^.!?]{0,50})`, 'gi');
+        let m;
+        while ((m = intentRe.exec(s)) !== null) {
+            const after = m[1] || '';
+            const words = after.match(/[A-Za-z][A-Za-z0-9]*/g) || [];
+            for (const w of words.slice(0, 4)) {
+                if (TOOL_INTENT_ACTION_VERBS.has(w.toLowerCase())) return true;
+            }
+            // Truncated/aborted action: an intent phrase whose sentence ends with a
+            // colon or ellipsis, e.g. "...Let me try installing the dependencies in this environment:".
+            if (/[:…]|\.\.\.\s*$/.test(after)) return true;
         }
-        // Truncated/aborted action: an intent phrase whose sentence ends with a
-        // colon or ellipsis, e.g. "...Let me try installing the dependencies in this environment:".
-        if (/[:…]|\.\.\.\s*$/.test(after)) return true;
     }
 
     return false;

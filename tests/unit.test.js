@@ -477,6 +477,22 @@ test('looksLikeToolIntentWithoutCall flags refusals and declared intent, ignores
   assert.equal(flag('Let me attempt to run the check…'), true);
   assert.equal(flag('I am going to look into it...'), true);
 
+  // Regression: intent phrases AFTER a meta-statement must still be examined —
+  // the model opens with "Let me use a different approach" (no action verb) but
+  // later states real actions ("let me just check…", "let me try one more
+  // thing — restart…", "let me get the PIDs first").
+  const diagnosedPlan = `I see the problem. The pkill -f commands are killing the shell running the compound command, causing the exit code 1. Let me use a different approach — use kill by PID or use pkill -x for exact process names.
+
+But instead of fighting with process management, let me just check what's already running and directly test the endpoints.
+
+Let me try one more thing — restart Vite with a different config approach:
+
+Let me get the PIDs first, then restart cleanly.`;
+  assert.equal(flag(diagnosedPlan), true);
+  assert.equal(flag('Let me get the PIDs first, then restart cleanly.'), true);
+  assert.equal(flag('Let me kill the process by PID.'), true);
+  assert.equal(flag('Let me use the curl tool to test the endpoint.'), true);
+
   // Benign explanatory answers that should NOT trigger a re-prompt.
   assert.equal(flag("I'll explain how that works."), false);
   assert.equal(flag('Let me walk you through the steps.'), false);
